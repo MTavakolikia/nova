@@ -1,0 +1,9 @@
+node_modules
+.next
+.env
+data/
+*.db
+dist
+coverage
+playwright-report
+test-results
