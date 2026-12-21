@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "Vazirmatn", ui-sans-serif, system-ui, sans-serif;
+  --color-nova-50: #eef4ff;
+  --color-nova-100: #dbe6fe;
+  --color-nova-200: #bfd3fe;
+  --color-nova-300: #93b4fd;
+  --color-nova-400: #608ffa;
+  --color-nova-500: #3b6bf6;
+  --color-nova-600: #254eeb;
+  --color-nova-700: #1d3cd8;
+  --color-nova-800: #1e33af;
+  --color-nova-900: #1e308a;
+  --color-nova-950: #171f54;
+}
+
+:root {
+  --bg: #ffffff;
+  --bg-secondary: #f4f5f7;
+  --bg-tertiary: #e9ebee;
+  --fg: #17212b;
+  --fg-secondary: #707579;
+  --border: #e2e5e9;
+  --bubble-out: #d3e3fd;
+  --bubble-in: #ffffff;
+  --accent: #3b6bf6;
+  --danger: #e0455a;
+}
+
+.dark {
+  --bg: #17212b;
+  --bg-secondary: #1c2733;
+  --bg-tertiary: #232e3c;
+  --fg: #e9edf1;
+  --fg-secondary: #8a949f;
+  --border: #2b3745;
+  --bubble-out: #2b5278;
+  --bubble-in: #1f2c38;
+  --accent: #608ffa;
+  --danger: #ff6b7f;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Utility classes bound to CSS variables */
+.bg-app { background: var(--bg); }
+.bg-secondary { background: var(--bg-secondary); }
+.bg-tertiary { background: var(--bg-tertiary); }
+.text-main { color: var(--fg); }
+.text-secondary { color: var(--fg-secondary); }
+.border-app { border-color: var(--border); }
+.bg-bubble-out { background: var(--bubble-out); }
+.bg-bubble-in { background: var(--bubble-in); }
+.bg-accent { background: var(--accent); }
+.text-accent { color: var(--accent); }
+.text-danger { color: var(--danger); }
+
+/* Custom scrollbars */
+.nova-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.nova-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 8px; }
+.nova-scroll::-webkit-scrollbar-track { background: transparent; }
+
+/* Markdown body inside AI messages */
+.ai-markdown { line-height: 1.6; font-size: 0.875rem; overflow-wrap: anywhere; }
+.ai-markdown pre {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-size: 0.8125rem;
+  margin: 8px 0;
+}
+.ai-markdown code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8125rem; }
+.ai-markdown p { margin: 6px 0; }
+.ai-markdown ul, .ai-markdown ol { margin: 6px 0; padding-inline-start: 22px; }
+.ai-markdown h1, .ai-markdown h2, .ai-markdown h3 { font-weight: 600; margin: 10px 0 6px; }
+.ai-markdown a { color: var(--accent); text-decoration: underline; }
+.ai-markdown table { border-collapse: collapse; margin: 8px 0; }
+.ai-markdown th, .ai-markdown td { border: 1px solid var(--border); padding: 4px 8px; }
+
+@keyframes nova-pulse {
+  0%, 100% { opacity: 0.35; transform: translateY(0); }
+  50% { opacity: 1; transform: translateY(-2px); }
+}
+.typing-dot { animation: nova-pulse 1.1s infinite ease-in-out; }
