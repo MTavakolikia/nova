@@ -1,0 +1,106 @@
+# Nova Messenger
+
+A production-oriented, Telegram-inspired web messenger with a deeply integrated AI assistant platform. Real-time messaging, private chats, groups, broadcast channels, secure file sharing, and a provider-agnostic AI layer — all behind server-side authorization.
+
+> **Not affiliated with Telegram.** Nova is an independent product with its own branding, implementation, and infrastructure.
+
+---
+
+## Feature overview
+
+**Authentication & accounts**
+- Email + password registration/login (Argon2id, OWASP parameters), uniform error responses (no user enumeration)
+- Email verification & password reset (single-use, hashed, expiring tokens)
+- Optional TOTP two-factor authentication with recovery codes (secrets AES-256-GCM encrypted at rest)
+- Session management: rotation on login, HttpOnly/SameSite/Secure cookies, hashed tokens, per-session revocation, device list
+- Profile, username, bio/status, avatar, account export, account deletion
+
+**Messaging**
+- Private conversations, groups (roles/permissions, invite links with expiry + usage limits, slow mode), broadcast channels (subscriber roles, view-count-ready)
+- Real-time delivery over WebSocket: presence, typing, delivered/read receipts, multi-device fan-out, reconnection with exponential backoff + jitter, heartbeats
+- Message lifecycle: `pending → sent → delivered → read` (explicit states, receipts persisted in DB), edit (with history), delete-for-everyone, reply, forward, pin, reactions, drafts, scheduled messages
+- Text, images, video, audio, documents; magic-byte signature validation; 50 MB cap; malware-scan pipeline boundary
+- Cursor pagination, global + in-conversation search, unread counters
+
+**AI assistant platform**
+- Streaming chat with a provider-agnostic adapter layer: built-in managed provider (works out of the box), OpenAI / OpenRouter / Google Gemini (OpenAI-compatible endpoints), Anthropic Messages API
+- Per-conversation model selection, usage + token tracking, daily quotas, cost estimation
+- Guard-railed tool calling: `search_messages`, `summarize_conversation`, `draft_message`, `translate_message`, `create_reminder`, `search_files` — zod-validated args, server-side membership re-verification, audit trail, timeouts, no irreversible actions
+- Prompt-injection defenses: provider context is strictly scoped to the AI conversation; tool results are wrapped as untrusted data; system prompt forbids following instructions embedded in data
+- Quick actions: rewrite, grammar, translate, summarize, tone, smart replies, explain code
+
+**Privacy & UX**
+- Privacy controls (last-seen, photo visibility, read receipts), blocking, reporting, in-app notifications, browser notifications (content hidden by default)
+- Dark/light themes, English + Persian with full RTL/LTR support, locale-aware formatting
+- Responsive desktop + mobile layouts, keyboard navigation, ARIA labeling
+
+---
+
+## Quick start (local)
+
+```bash
+# 1. Install
+npm install
+
+# 2. Configure
+cp .env.example .env          # then edit (generate SERVER_ENCRYPTION_KEY!)
+# openssl rand -hex 32
+
+# 3. Database (SQLite for local dev — see docs/deployment.md for PostgreSQL)
+npm run db:push
+
+# 4. Seed demo data (optional)
+npm run db:seed               # alice@nova.demo / bob@nova.demo / carol@nova.demo (NovaDemo!2026x)
+
+# 5. Run
+npm run dev                   # http://localhost:3000 — app + WebSocket on one port
+```
+
+The dev server exposes **everything on port 3000**: pages, REST APIs, and the WebSocket endpoint at `/ws` (single origin; the client derives `ws://`/`wss://` from the page protocol).
+
+## Scripts
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Dev server (custom Node server: HTTP + WS) with hot reload |
+| `npm run build` / `npm start` | Production build / serve |
+| `npm run typecheck` | TypeScript strict check |
+| `npm run lint` | ESLint (flat config) |
+| `npm test` | Vitest unit + integration + security suites |
+| `npm run db:push` / `db:migrate` / `db:deploy` | Schema sync / dev migrations / production migrations |
+| `npm run db:seed` | Demo data (idempotent) |
+
+## Environment variables
+
+All variables are documented with examples in [`.env.example`](.env.example). Highlights:
+
+- **Required:** `DATABASE_URL`, `SERVER_ENCRYPTION_KEY` (32+ bytes)
+- **AI providers (optional):** the built-in managed provider needs no key; set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` to enable more. Keys are server-side only and never reach the browser bundle or logs.
+- **Storage (optional):** `STORAGE_DRIVER=local` (default) or `s3` (adapter boundary documented in `docs/deployment.md`)
+- **Email (optional):** without SMTP the dev transport prints verification/reset links to the server log — development only
+- **Cron:** set `CRON_SECRET` so the background-job endpoint (`POST /api/jobs/tick`) can be called by a scheduler
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [docs/architecture.md](docs/architecture.md) | System design, layers, real-time engine, AI orchestration, database schema rationale |
+| [docs/security.md](docs/security.md) | Threat model, security controls per OWASP areas, E2EE status (honest), AI security |
+| [docs/api.md](docs/api.md) | REST + WebSocket API contracts |
+| [docs/deployment.md](docs/deployment.md) | Local dev, Docker, VPS, managed hosting, PostgreSQL migration path, backups |
+| [docs/limitations.md](docs/limitations.md) | Known limitations and unimplemented areas, stated honestly |
+
+## Testing
+
+```bash
+npm test          # 57 tests: unit, integration, security
+npm run typecheck # strict TS, zero errors
+npm run lint      # ESLint, zero errors
+npm run build     # production build
+```
+
+The security suite covers IDOR/BOLA, unauthorized conversation access, cross-user search leakage, privilege escalation, CSRF origin enforcement, content-type validation, brute-force rate limiting, session revocation, file access authorization, AI tool authorization, secret encryption at rest, and response-header hardening.
+
+## Deployment
+
+Docker and Docker Compose files are provided (`Dockerfile`, `docker-compose.yml`) together with an nginx reverse-proxy configuration (`infrastructure/nginx/`) and a GitHub Actions CI pipeline (`.github/workflows/ci.yml`). Full instructions — including the PostgreSQL migration path for production — are in [docs/deployment.md](docs/deployment.md).

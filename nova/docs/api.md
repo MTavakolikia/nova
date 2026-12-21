@@ -1,0 +1,132 @@
+# Nova — API reference
+
+Base URL: same origin as the app (e.g. `https://your-host`). All endpoints are JSON unless noted. Authentication uses the `nova_session` HttpOnly cookie issued by login/register.
+
+Error shape (uniform):
+
+```json
+{ "error": { "code": "rate_limited", "message": "Too many requests", "details": null } }
+```
+
+Mutating requests require `Content-Type: application/json` (or multipart for uploads) and a same-origin `Origin` header when present.
+
+---
+
+## Auth
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| POST | `/api/auth/register` | – | `{email, username, displayName, password}` → sets session cookie; verification email issued (dev transport logs it) |
+| POST | `/api/auth/login` | – | `{identifier, password, totp?}` → sets session cookie; 2FA required when enrolled |
+| POST | `/api/auth/logout` | ✓ | Revokes current session, clears cookie |
+| GET | `/api/auth/me` | ✓ | Current profile incl. privacy/notification/preference JSON |
+| PATCH | `/api/auth/me` | ✓ | Update displayName/username/bio/statusText/avatarFileId |
+| POST | `/api/auth/verify-email` | – | `{token}` — single-use |
+| POST | `/api/auth/resend-verification` | – | `{email}` — uniform response |
+| POST | `/api/auth/forgot-password` | – | `{email}` — uniform response |
+| POST | `/api/auth/reset-password` | – | `{token, password}` — revokes all sessions |
+| GET | `/api/auth/2fa` | ✓ | `{enabled}` |
+| POST | `/api/auth/2fa` | ✓ | Start enrollment → `{secret, uri}` |
+| PUT | `/api/auth/2fa` | ✓ | `{totp}` → `{enabled, recoveryCodes}` |
+| DELETE | `/api/auth/2fa` | ✓ | `{totp}` → disable |
+| GET | `/api/auth/sessions` | ✓ | Active sessions (device list) |
+| POST | `/api/auth/sessions` | ✓ | `{sessionId}` revoke one · `{all: true}` revoke others |
+
+## Conversations
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| GET | `/api/conversations?filter=all\|private\|groups\|channels\|archived\|unread` | ✓ | Chat list with previews, unread counts, pinned message |
+| POST | `/api/conversations` | ✓ | `{type: PRIVATE, peerUserId}` or `{type: GROUP\|CHANNEL, title, description?, memberIds?}` |
+| GET | `/api/conversations/:id` | ✓ | Detail + members + caller's state |
+| PATCH | `/api/conversations/:id` | ✓ admin | Edit title/description/avatar/slowModeSeconds |
+| PUT | `/api/conversations/:id` | ✓ | Caller's member settings `{muted, archived, pinned, folderId}` |
+| DELETE | `/api/conversations/:id` | ✓ | Leave (ownership transfers or empty conversation archives) |
+| GET | `/api/conversations/:id/messages?before\|after\|limit` | ✓ | Cursor-paginated history (limit ≤ 100) |
+| POST | `/api/conversations/:id/messages` | ✓ | `{type, content, replyToId?, attachmentIds?, payload?, scheduledFor?}` → serialized message |
+| POST | `/api/conversations/:id/members` | ✓ admin | `{userIds}` add members |
+| PATCH | `/api/conversations/:id/members` | ✓ admin | `{userId, role}` change role |
+| DELETE | `/api/conversations/:id/members` | ✓ admin | `{userId}` remove member |
+| GET/PUT | `/api/conversations/:id/draft` | ✓ | Per-user draft |
+| GET/POST/DELETE | `/api/conversations/:id/invite` | ✓ admin | Invite links (expiry, usage limits, revocation) |
+| POST | `/api/join` | ✓ | `{token}` join via invite |
+
+## Messages
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| PATCH | `/api/messages/:id` | ✓ sender | `{content}` edit (records history) |
+| DELETE | `/api/messages/:id` | ✓ sender/admin | Soft delete for everyone |
+| POST | `/api/messages/:id` | ✓ | `{action: "react", emoji}` · `{action: "pin", pinned}` · `{action: "forward", targetConversationIds}` |
+
+## Files
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| POST | `/api/files/upload` | ✓ | multipart `file` → `{file: {id, name, mimeType, size, ...}}` (signature-validated, scanned) |
+| GET | `/api/files/:id` | ✓ owner/member | Authorized download (`?inline=1` for images) |
+
+## Search
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| GET | `/api/search?q=&scope=messages\|users&conversationId=&senderId=&type=&from=&to=` | ✓ | Message results are scoped to the caller's conversations |
+
+## Contacts / moderation
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| GET | `/api/contacts` | ✓ | Contacts + blocked list |
+| POST | `/api/contacts` | ✓ | `{action: add\|remove\|block\|unblock\|report, ...}` |
+
+## Notifications
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| GET | `/api/notifications?limit=` | ✓ | Feed + unread count |
+| POST | `/api/notifications` | ✓ | `{ids}` or `{all: true}` mark read |
+
+## Settings / privacy
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| PATCH | `/api/settings` | ✓ | `{privacy?, notifications?, preferences?}` |
+| POST | `/api/settings` | ✓ | Personal data export (JSON) |
+| DELETE | `/api/settings` | ✓ | `{password, confirm: "DELETE"}` account deletion |
+
+## AI
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| GET | `/api/ai/models` | ✓ | Credential-free model catalog + usage + settings |
+| GET/POST | `/api/ai/conversations` | ✓ | List / create (model binding) |
+| GET/PATCH/DELETE | `/api/ai/conversations/:id` | ✓ | History / rename+rebind / soft delete |
+| POST | `/api/ai/conversations/:id/chat` | ✓ | **SSE stream** — events: `delta {text}`, `done {messageId}`, `error {message}`, `end` |
+| POST | `/api/ai/actions` | ✓ | One-shot transforms: `rewrite, grammar, translate, summarize, tone, smart_reply, explain_code, summary_conversation` |
+| GET/PATCH/DELETE | `/api/ai/usage` | ✓ | Usage history / settings (quota, tools, retention) / clear history |
+
+## Ops
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| GET | `/api/health` | – | DB + realtime status (no sensitive data) |
+| POST | `/api/jobs/tick` | `Authorization: Bearer CRON_SECRET` | Scheduled messages, reminders, token cleanup |
+
+---
+
+## WebSocket protocol (`/ws`)
+
+Client → server events:
+
+| Event | Payload | Notes |
+| --- | --- | --- |
+| `heartbeat` | `{}` | keepalive → `heartbeat_ack` |
+| `subscribe` | `{conversationId}` | membership-verified room join |
+| `unsubscribe` | `{conversationId}` | |
+| `typing` | `{conversationId}` | rate-limited |
+| `read` | `{conversationId, seq}` | mark read up to seq → receipts |
+| `delivered` | `{conversationId, messageIds[]}` | delivery ACKs |
+
+Server → client events: `hello`, `presence {online[]}`, `message:new {message}`, `message:updated`, `message:deleted`, `message:reactions`, `receipts {kind, conversationId, ...}`, `typing`, `notification`, `conversation:updated`, `error {code}`.
+
+Close codes: `4001 unauthorized`, `4008 too_many_connections`.
