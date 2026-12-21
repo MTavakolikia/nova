@@ -63,17 +63,30 @@ export const PATCH = withApi(
       });
       if (!file) return NextResponse.json({ error: { code: "bad_request", message: "Invalid avatar file" } }, { status: 400 });
     }
-    const user = await prisma.user.update({
-      where: { id: auth!.userId },
-      data: {
-        ...(input.displayName ? { displayName: input.displayName } : {}),
-        ...(input.bio !== undefined ? { bio: input.bio } : {}),
-        ...(input.statusText !== undefined ? { statusText: input.statusText } : {}),
-        ...(input.username ? { username: input.username.toLowerCase() } : {}),
-        ...(input.avatarFileId ? { avatarFileId: input.avatarFileId } : {}),
-      },
-      select: { id: true, username: true, displayName: true, bio: true, statusText: true, avatarFileId: true },
-    });
+    let user;
+    try {
+      user = await prisma.user.update({
+        where: { id: auth!.userId },
+        data: {
+          ...(input.displayName ? { displayName: input.displayName } : {}),
+          ...(input.bio !== undefined ? { bio: input.bio } : {}),
+          ...(input.statusText !== undefined ? { statusText: input.statusText } : {}),
+          ...(input.username ? { username: input.username.toLowerCase() } : {}),
+          ...(input.avatarFileId ? { avatarFileId: input.avatarFileId } : {}),
+        },
+        select: { id: true, username: true, displayName: true, bio: true, statusText: true, avatarFileId: true },
+      });
+    } catch (err) {
+      // Concurrent username claim: report the same uniform conflict as the
+      // pre-check above instead of leaking a 500.
+      if ((err as { code?: string } | null)?.code === "P2002") {
+        return NextResponse.json(
+          { error: { code: "username_taken", message: "That username is not available" } },
+          { status: 409 }
+        );
+      }
+      throw err;
+    }
     return NextResponse.json({ user });
   },
   { auth: true, body: patchSchema }

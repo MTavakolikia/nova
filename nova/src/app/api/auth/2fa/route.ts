@@ -28,6 +28,16 @@ export const POST = withApi(
     if (!user?.passwordHash) {
       return NextResponse.json({ error: { code: "bad_request", message: "Set a password before enabling 2FA" } }, { status: 400 });
     }
+    const existing = await prisma.twoFactorSecret.findUnique({
+      where: { userId: auth!.userId },
+      select: { enabled: true },
+    });
+    if (existing?.enabled) {
+      return NextResponse.json(
+        { error: { code: "already_enabled", message: "Two-factor authentication is already enabled. Disable it first." } },
+        { status: 409 }
+      );
+    }
     const secret = generateTotpSecret();
     await prisma.twoFactorSecret.upsert({
       where: { userId: auth!.userId },
@@ -52,6 +62,12 @@ export const PUT = withApi(
     if (!twoFa) {
       return NextResponse.json({ error: { code: "bad_request", message: "Start enrollment first" } }, { status: 400 });
     }
+    if (twoFa.enabled) {
+      return NextResponse.json(
+        { error: { code: "already_enabled", message: "Two-factor authentication is already enabled. Disable it first." } },
+        { status: 409 }
+      );
+    }
     if (!verifyTotp(twoFa.encryptedData, body!.totp)) {
       return NextResponse.json({ error: { code: "invalid_code", message: "Invalid code" } }, { status: 400 });
     }
@@ -72,7 +88,7 @@ const disableSchema = z.object({ totp: z.string().regex(/^\d{6}$/) });
 export const DELETE = withApi(
   async ({ auth, body, ip }) => {
     const twoFa = await prisma.twoFactorSecret.findUnique({ where: { userId: auth!.userId } });
-    if (!twoFa || !verifyTotp(twoFa.encryptedData, body!.totp)) {
+    if (!twoFa || !twoFa.enabled || !verifyTotp(twoFa.encryptedData, body!.totp)) {
       return NextResponse.json({ error: { code: "invalid_code", message: "Invalid code" } }, { status: 400 });
     }
     await prisma.twoFactorSecret.delete({ where: { userId: auth!.userId } });

@@ -1,13 +1,13 @@
+import nodemailer from "nodemailer";
 import { prisma } from "@/server/db";
 
 /**
  * Email transport boundary.
  *
- * In this sandbox there is no SMTP server. The DEV transport prints the
- * action link to the server log so flows remain fully testable. Production
- * deployments set SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASSWORD and the SMTP
- * transport is used (nodemailer or a provider API can be wired here without
- * touching call sites).
+ * - SMTP_HOST set: mail is delivered via SMTP using nodemailer.
+ * - SMTP_HOST unset in development/test: the dev transport logs the message
+ *   (including action links) to the server log so flows remain testable.
+ * - SMTP_HOST unset in production: refuse to fake delivery — fail loudly.
  */
 export interface EmailMessage {
   to: string;
@@ -16,17 +16,43 @@ export interface EmailMessage {
 }
 
 export async function sendEmail(msg: EmailMessage): Promise<{ delivered: boolean; transport: string }> {
-  const host = process.env.SMTP_HOST;
+  const host = process.env.SMTP_HOST?.trim();
   if (!host) {
-    // Dev transport — visible in `npm run dev` output only.
-    console.log(JSON.stringify({ level: "info", msg: "dev_email_transport", to: msg.to, subject: msg.subject, text: msg.text }));
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("Email transport is not configured: SMTP_HOST is required in production");
+    }
+    if (process.env.NODE_ENV !== "test") {
+      console.log(JSON.stringify({ level: "info", msg: "dev_email_transport", to: msg.to, subject: msg.subject, text: msg.text }));
+    }
     return { delivered: true, transport: "dev" };
   }
-  // Production SMTP boundary: implement with nodemailer when SMTP_HOST is set.
-  // Until configured, refuse to fake delivery.
-  throw new Error(
-    "SMTP_HOST is configured but the SMTP transport is not wired in this environment. Use the dev transport in development or integrate nodemailer in production (see docs/deployment.md § Email)."
-  );
+
+  const port = Number(process.env.SMTP_PORT || 587);
+  const user = process.env.SMTP_USER?.trim();
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    ...(user ? { auth: { user, pass: process.env.SMTP_PASSWORD ?? "" } } : {}),
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 20_000,
+  });
+
+  try {
+    await transporter.sendMail({
+      from: process.env.EMAIL_FROM || "Nova <no-reply@nova.local>",
+      to: msg.to,
+      subject: msg.subject,
+      text: msg.text,
+    });
+    return { delivered: true, transport: "smtp" };
+  } catch {
+    // Never leak SMTP credentials or message contents in error output.
+    throw new Error("Email delivery failed");
+  } finally {
+    transporter.close();
+  }
 }
 
 /**
@@ -52,20 +78,24 @@ export async function issueVerificationToken(
   return token;
 }
 
+/**
+ * Atomically consume a single-use token. The conditional update guarantees
+ * that concurrent requests presenting the same token cannot both succeed.
+ */
 export async function consumeVerificationToken(
   token: string,
   type: "EMAIL_VERIFY" | "PASSWORD_RESET"
 ): Promise<string | null> {
   const { sha256 } = await import("@/server/auth/session");
-  const record = await prisma.verificationToken.findUnique({
-    where: { tokenHash: sha256(token) },
-  });
-  if (!record || record.type !== type || record.usedAt || record.expiresAt < new Date()) {
-    return null;
-  }
-  await prisma.verificationToken.update({
-    where: { id: record.id },
+  const tokenHash = sha256(token);
+  const consumed = await prisma.verificationToken.updateMany({
+    where: { tokenHash, type, usedAt: null, expiresAt: { gt: new Date() } },
     data: { usedAt: new Date() },
   });
-  return record.identifier;
+  if (consumed.count === 0) return null;
+  const record = await prisma.verificationToken.findUnique({
+    where: { tokenHash },
+    select: { identifier: true },
+  });
+  return record?.identifier ?? null;
 }

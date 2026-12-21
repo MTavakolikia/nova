@@ -35,8 +35,25 @@ export interface ToolDefinition {
 
 const TOOL_TIMEOUT_MS = 20_000;
 
-function guard() {
-  return AbortSignal.timeout(TOOL_TIMEOUT_MS);
+class ToolTimeoutError extends Error {
+  constructor() {
+    super("execution timed out");
+    this.name = "ToolTimeoutError";
+  }
+}
+
+async function runWithTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ToolTimeoutError()), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -76,6 +93,11 @@ export const searchMessagesTool: ToolDefinition = {
         conversationId: { in: ids },
         deletedAt: null,
         content: { contains: args.query.trim().slice(0, 200) },
+        OR: [
+          { scheduledFor: null },
+          { publishedAt: { not: null } },
+          { senderId: ctx.userId },
+        ],
       },
       orderBy: { seq: "desc" },
       take: args.limit,
@@ -120,7 +142,15 @@ export const summarizeConversationTool: ToolDefinition = {
     const args = summarizeSchema.parse(raw);
     await requireMembership(args.conversationId, ctx.userId);
     const rows = await prisma.message.findMany({
-      where: { conversationId: args.conversationId, deletedAt: null, scheduledFor: null },
+      where: {
+        conversationId: args.conversationId,
+        deletedAt: null,
+        OR: [
+          { scheduledFor: null },
+          { publishedAt: { not: null } },
+          { senderId: ctx.userId },
+        ],
+      },
       orderBy: { seq: "desc" },
       take: args.messageCount,
       include: { sender: { select: { displayName: true } } },
@@ -161,7 +191,15 @@ export const draftMessageTool: ToolDefinition = {
     const args = draftSchema.parse(raw);
     const membership = await requireMembership(args.conversationId, ctx.userId);
     const context = await prisma.message.findMany({
-      where: { conversationId: args.conversationId, deletedAt: null },
+      where: {
+        conversationId: args.conversationId,
+        deletedAt: null,
+        OR: [
+          { scheduledFor: null },
+          { publishedAt: { not: null } },
+          { senderId: ctx.userId },
+        ],
+      },
       orderBy: { seq: "desc" },
       take: 10,
       include: { sender: { select: { displayName: true } } },
@@ -197,10 +235,11 @@ export const translateMessageTool: ToolDefinition = {
     const args = translateSchema.parse(raw);
     const msg = await prisma.message.findUnique({
       where: { id: args.messageId },
-      select: { content: true, conversationId: true, deletedAt: true },
+      select: { content: true, conversationId: true, deletedAt: true, senderId: true, scheduledFor: true, publishedAt: true },
     });
     if (!msg || msg.deletedAt) return "Message not found.";
     await requireMembership(msg.conversationId, ctx.userId);
+    if (msg.scheduledFor && !msg.publishedAt && msg.senderId !== ctx.userId) return "Message not found.";
     return `Translate the following text into ${args.targetLanguage}. Output only the translation.\n<<<TEXT_BEGIN>>>\n${msg.content.slice(0, 4000)}\n<<<TEXT_END>>>`;
   },
 };
@@ -309,7 +348,10 @@ export async function executeTool(
   const started = Date.now();
   try {
     const parsed = tool.schema.parse(safeJson(rawArgs));
-    const result = await tool.execute({ userId, executionId: id }, parsed);
+    const result = await runWithTimeout(
+      tool.execute({ userId, executionId: id }, parsed),
+      TOOL_TIMEOUT_MS
+    );
     await finalizeExecution(id, "SUCCEEDED", result, Date.now() - started);
     await audit(userId, "AI_TOOL_EXEC", { targetId: id, targetType: toolName, meta: { status: "SUCCEEDED" } });
     return { ok: true, result, executionId: id, status: "SUCCEEDED" };
@@ -318,8 +360,14 @@ export async function executeTool(
       ? `authorization: ${err.message}`
       : err instanceof z.ZodError
         ? "invalid arguments"
-        : "execution failed";
-    const status = err instanceof ApiError ? "DENIED" : "FAILED";
+        : err instanceof ToolTimeoutError
+          ? "execution timed out"
+          : "execution failed";
+    const status = err instanceof ApiError
+      ? "DENIED"
+      : err instanceof ToolTimeoutError
+        ? "TIMEOUT"
+        : "FAILED";
     await finalizeExecution(id, status, null, Date.now() - started, message);
     await audit(userId, "AI_TOOL_EXEC", { targetId: id, targetType: toolName, meta: { status, message } });
     return { ok: false, result: `Tool execution blocked: ${message}`, executionId: id, status };

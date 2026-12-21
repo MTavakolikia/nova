@@ -441,18 +441,20 @@ function AiTab() {
   const locale = useSessionStore((s) => s.locale);
   const { data: modelsData } = useAiModelsSafe();
   const [allowTools, setAllowTools] = useState(true);
+  const [providerConsent, setProviderConsent] = useState(false);
   const [dailyLimit, setDailyLimit] = useState(100000);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     if (modelsData?.settings) {
       setAllowTools(modelsData.settings.allowTools);
+      setProviderConsent(modelsData.settings.providerConsent);
       setDailyLimit(modelsData.settings.dailyTokenLimit);
     }
   }, [modelsData]);
 
   async function save() {
-    await api.patch("/api/ai/usage", { allowTools, dailyTokenLimit: dailyLimit });
+    await api.patch("/api/ai/usage", { allowTools, providerConsent, dailyTokenLimit: dailyLimit });
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
   }
@@ -465,6 +467,7 @@ function AiTab() {
   return (
     <section className="space-y-5">
       <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-secondary">{t(locale, "aiConsentNote")}</p>
+      <ToggleRow label={t(locale, "aiConsent")} checked={providerConsent} onChange={setProviderConsent} />
       <ToggleRow label={t(locale, "aiToolsEnabled")} checked={allowTools} onChange={setAllowTools} />
       <label className="block">
         <span className="mb-1 block text-sm font-medium text-secondary">{t(locale, "dailyLimit")}</span>

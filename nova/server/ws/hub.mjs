@@ -28,6 +28,15 @@ function validStr(v, max = 512) {
   return typeof v === "string" && v.length > 0 && v.length <= max;
 }
 
+function parseJsonObject(json) {
+  try {
+    const parsed = JSON.parse(json || "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 class Hub {
   constructor() {
     this.byUser = new Map(); // userId -> Set<WebSocket>
@@ -110,7 +119,7 @@ class Hub {
       displayName: user.displayName,
       serverTime: new Date().toISOString(),
     });
-    this.broadcastPresence();
+    this.scheduleBroadcastPresence();
     log.debug({ msg: "ws connected", userId });
   }
 
@@ -134,7 +143,7 @@ class Hub {
         if (rset.size === 0) this.rooms.delete(room);
       }
     }
-    this.broadcastPresence();
+    this.scheduleBroadcastPresence();
   }
 
   // ---- rate limiting ---------------------------------------------------------
@@ -221,24 +230,49 @@ class Hub {
           }
           const member = await prisma.conversationMember.findFirst({
             where: { conversationId: data.conversationId, userId: conn.userId, leftAt: null },
+            include: { user: { select: { privacyJson: true } } },
           });
           if (!member) return this.bad(conn, "not_a_member");
           const prev = member.lastReadSeq ?? 0;
           if (data.seq <= prev) return;
-          await prisma.conversationMember.update({
-            where: { id: member.id },
+          // Conditional update closes the check-then-write race between tabs.
+          const advanced = await prisma.conversationMember.updateMany({
+            where: { id: member.id, lastReadSeq: { lt: data.seq } },
             data: { lastReadSeq: data.seq },
           });
+          if (advanced.count === 0) return;
+          const privacy = parseJsonObject(member.user?.privacyJson);
+          // Read receipts are opt-out: when disabled, advance the caller's own
+          // cursor but do not emit receipts to other users.
+          if (privacy.readReceipts === false) return;
           // read receipts for messages in (prev, seq]
           const msgs = await prisma.message.findMany({
-            where: { conversationId: data.conversationId, seq: { gt: prev, lte: data.seq }, senderId: { not: conn.userId }, deletedAt: null },
+            where: {
+              conversationId: data.conversationId,
+              seq: { gt: prev, lte: data.seq },
+              senderId: { not: conn.userId },
+              deletedAt: null,
+              // Unpublished scheduled messages stay invisible to other members.
+              OR: [
+                { scheduledFor: null },
+                { publishedAt: { not: null } },
+                { senderId: conn.userId },
+              ],
+            },
             select: { id: true, seq: true, senderId: true },
           });
           if (msgs.length > 0) {
-            await prisma.messageReadReceipt.createMany({
-              data: msgs.map((m) => ({ messageId: m.id, userId: conn.userId })),
-              
+            const existing = await prisma.messageReadReceipt.findMany({
+              where: { userId: conn.userId, messageId: { in: msgs.map((m) => m.id) } },
+              select: { messageId: true },
             });
+            const seen = new Set(existing.map((r) => r.messageId));
+            const fresh = msgs.filter((m) => !seen.has(m.id));
+            if (fresh.length > 0) {
+              await prisma.messageReadReceipt.createMany({
+                data: fresh.map((m) => ({ messageId: m.id, userId: conn.userId })),
+              });
+            }
             // notify the senders' other connections
             const senderIds = [...new Set(msgs.map((m) => m.senderId).filter(Boolean))];
             for (const sid of senderIds) {
@@ -268,16 +302,33 @@ class Hub {
             where: { conversationId: data.conversationId, userId: conn.userId, leftAt: null },
           });
           if (!member) return this.bad(conn, "not_a_member");
-          const ids = data.messageIds.filter((id) => validStr(id, 64));
+          const ids = [...new Set(data.messageIds.filter((id) => validStr(id, 64)))];
           const msgs = await prisma.message.findMany({
-            where: { id: { in: ids }, conversationId: data.conversationId, senderId: { not: conn.userId } },
+            where: {
+              id: { in: ids },
+              conversationId: data.conversationId,
+              senderId: { not: conn.userId },
+              deletedAt: null,
+              OR: [
+                { scheduledFor: null },
+                { publishedAt: { not: null } },
+                { senderId: conn.userId },
+              ],
+            },
             select: { id: true, senderId: true },
           });
           if (msgs.length > 0) {
-            await prisma.messageDeliveryReceipt.createMany({
-              data: msgs.map((m) => ({ messageId: m.id, userId: conn.userId })),
-              
+            const existing = await prisma.messageDeliveryReceipt.findMany({
+              where: { userId: conn.userId, messageId: { in: msgs.map((m) => m.id) } },
+              select: { messageId: true },
             });
+            const seen = new Set(existing.map((r) => r.messageId));
+            const fresh = msgs.filter((m) => !seen.has(m.id));
+            if (fresh.length > 0) {
+              await prisma.messageDeliveryReceipt.createMany({
+                data: fresh.map((m) => ({ messageId: m.id, userId: conn.userId })),
+              });
+            }
             for (const m of msgs) {
               if (m.senderId) {
                 this.publishToUser(m.senderId, {
@@ -357,13 +408,89 @@ class Hub {
     return n;
   }
 
-  broadcastPresence() {
+  /** Force-close every socket bound to a revoked session (other tabs/devices). */
+  closeSessionSockets(sessionId) {
+    let closed = 0;
+    for (const [ws, conn] of [...this.bySocket]) {
+      if (conn.sessionId !== sessionId) continue;
+      try { ws.close(4001, "session_revoked"); } catch { /* ignore */ }
+      closed++;
+    }
+    return closed;
+  }
+
+  /** Force-close sockets for a user (all devices, or all but one session). */
+  closeUserSockets(userId, exceptSessionId) {
+    const set = this.byUser.get(userId);
+    if (!set) return 0;
+    let closed = 0;
+    for (const ws of [...set]) {
+      const conn = this.bySocket.get(ws);
+      if (exceptSessionId && conn?.sessionId === exceptSessionId) continue;
+      try { ws.close(4001, "session_revoked"); } catch { /* ignore */ }
+      closed++;
+    }
+    return closed;
+  }
+
+  /** Coalesce presence recomputations instead of racing overlapping DB reads. */
+  scheduleBroadcastPresence() {
+    this.presenceDirty = true;
+    if (this.presenceRunning) return;
+    this.presenceRunning = true;
+    const run = async () => {
+      try {
+        while (this.presenceDirty) {
+          this.presenceDirty = false;
+          await this.broadcastPresence();
+        }
+      } catch (err) {
+        log.warn({ msg: "presence broadcast failed", err: String(err?.message || err) });
+      } finally {
+        this.presenceRunning = false;
+        if (this.presenceDirty) this.scheduleBroadcastPresence();
+      }
+    };
+    void run();
+  }
+
+  /**
+   * Presence respects each online user's `privacy.onlineStatus`:
+   *   everyone (default) | contacts | nobody.
+   * Each viewer receives only the subset of online users they may see, plus
+   * themselves.
+   */
+  async broadcastPresence() {
     const online = [...this.byUser.keys()];
-    const event = JSON.stringify({ type: "presence", online });
-    for (const set of this.byUser.values()) {
-      for (const ws of set) {
+    if (online.length === 0) return;
+    const [users, contactRows] = await Promise.all([
+      prisma.user.findMany({
+        where: { id: { in: online } },
+        select: { id: true, privacyJson: true },
+      }),
+      prisma.contact.findMany({
+        where: { OR: [{ ownerId: { in: online } }, { contactId: { in: online } }] },
+        select: { ownerId: true, contactId: true },
+      }),
+    ]);
+    const privacy = new Map(users.map((u) => [u.id, parseJsonObject(u.privacyJson)]));
+    const contactPairs = new Set();
+    for (const row of contactRows) {
+      contactPairs.add(`${row.ownerId}:${row.contactId}`);
+      contactPairs.add(`${row.contactId}:${row.ownerId}`);
+    }
+    for (const [viewerId, sockets] of this.byUser) {
+      const visible = online.filter((subjectId) => {
+        if (subjectId === viewerId) return true;
+        const setting = privacy.get(subjectId)?.onlineStatus ?? "everyone";
+        if (setting === "everyone") return true;
+        if (setting === "contacts") return contactPairs.has(`${viewerId}:${subjectId}`);
+        return false;
+      });
+      const payload = JSON.stringify({ type: "presence", online: visible });
+      for (const ws of sockets) {
         if (ws.readyState === 1) {
-          try { ws.send(event); } catch { /* ignore */ }
+          try { ws.send(payload); } catch { /* ignore */ }
         }
       }
     }

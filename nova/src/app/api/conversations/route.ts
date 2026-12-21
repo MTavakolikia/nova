@@ -37,7 +37,15 @@ export const GET = withApi(
         })
         .map(async (m) => {
           const lastMessage = await prisma.message.findFirst({
-            where: { conversationId: m.conversationId, deletedAt: null, OR: [{ scheduledFor: null }, { senderId: auth!.userId }] },
+            where: {
+              conversationId: m.conversationId,
+              deletedAt: null,
+              OR: [
+                { scheduledFor: null },
+                { publishedAt: { not: null } },
+                { senderId: auth!.userId },
+              ],
+            },
             orderBy: { seq: "desc" },
             select: { id: true, content: true, type: true, createdAt: true, sender: { select: { displayName: true } } },
           });
@@ -47,7 +55,7 @@ export const GET = withApi(
               deletedAt: null,
               seq: { gt: m.lastReadSeq },
               senderId: { not: auth!.userId },
-              scheduledFor: null,
+              OR: [{ scheduledFor: null }, { publishedAt: { not: null } }],
             },
           });
           const peer =
@@ -61,7 +69,16 @@ export const GET = withApi(
             where: { conversationId: m.conversationId, leftAt: null },
           });
           const pinnedMsg = await prisma.message.findFirst({
-            where: { conversationId: m.conversationId, pinnedAt: { not: null }, deletedAt: null },
+            where: {
+              conversationId: m.conversationId,
+              pinnedAt: { not: null },
+              deletedAt: null,
+              OR: [
+                { scheduledFor: null },
+                { publishedAt: { not: null } },
+                { senderId: auth!.userId },
+              ],
+            },
             orderBy: { seq: "desc" },
             select: { id: true, content: true },
           });

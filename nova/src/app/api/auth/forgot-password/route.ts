@@ -23,7 +23,16 @@ export const POST = withApi(
         to: body!.email,
         subject: "Reset your Nova password",
         text: `Reset your password (link expires in 1 hour): ${process.env.APP_URL}/reset-password?token=${token}`,
-      }).catch(() => {});
+      }).catch((err) => {
+        console.error(
+          JSON.stringify({
+            level: "warn",
+            msg: "password_reset_email_failed",
+            userId: user.id,
+            err: err instanceof Error ? err.message : String(err),
+          })
+        );
+      });
       await audit(user.id, "PASSWORD_RESET_REQUESTED", { ip });
     }
     return NextResponse.json({

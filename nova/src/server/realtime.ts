@@ -13,6 +13,12 @@ export interface WsHub {
   isOnline(userId: string): boolean;
   onlineUserIds(): string[];
   stats(): { connections: number; users: number; rooms: number; uptimeSec: number };
+  /** Force-close sockets bound to a revoked session. */
+  closeSessionSockets(sessionId: string): number;
+  /** Force-close all sockets for a user, optionally preserving one session. */
+  closeUserSockets(userId: string, exceptSessionId?: string): number;
+  /** Recompute and push presence after privacy changes. */
+  scheduleBroadcastPresence(): void;
 }
 
 export function getHub(): WsHub | null {

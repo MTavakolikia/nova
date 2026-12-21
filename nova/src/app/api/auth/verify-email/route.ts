@@ -18,7 +18,8 @@ export const POST = withApi(
         await audit(user.id, "EMAIL_VERIFIED", {});
       }
     }
-    return NextResponse.json({ ok: true, verified: Boolean(identifier) });
+    // Uniform response regardless of token validity (no enumeration).
+    return NextResponse.json({ ok: true });
   },
   { body: schema, rateLimit: "emailVerify" }
 );

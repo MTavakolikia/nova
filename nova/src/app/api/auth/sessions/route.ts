@@ -31,17 +31,16 @@ export const POST = withApi(
   async ({ auth, body, ip }) => {
     if (body!.all) {
       const count = await revokeAllSessions(auth!.userId, auth!.sessionId);
+      // Force-close sockets bound to the revoked sessions, keeping the caller's.
+      getHub()?.closeUserSockets(auth!.userId, auth!.sessionId);
       await audit(auth!.userId, "SESSIONS_REVOKED_ALL", { ip, meta: { count } });
       return NextResponse.json({ revoked: count });
     }
     if (body!.sessionId) {
       const ok = await revokeSession(body!.sessionId, auth!.userId);
       if (ok) {
-        const hub = getHub();
         // Force-close sockets bound to the revoked session.
-        // (Hub holds sockets with sessionId meta; revocation also fails at
-        // next validateSessionToken call.)
-        void hub;
+        getHub()?.closeSessionSockets(body!.sessionId);
       }
       await audit(auth!.userId, "SESSION_REVOKED", { ip, targetId: body!.sessionId });
       return NextResponse.json({ revoked: ok ? 1 : 0 });

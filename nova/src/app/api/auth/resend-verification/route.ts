@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { withApi, clientIp } from "@/server/security/api";
+import { withApi } from "@/server/security/api";
 import { prisma } from "@/server/db";
 import { issueVerificationToken, sendEmail } from "@/server/auth/email";
 
@@ -19,7 +19,16 @@ export const POST = withApi(
         to: body!.email,
         subject: "Verify your Nova account",
         text: `Verify your email: ${process.env.APP_URL}/verify-email?token=${token}`,
-      }).catch(() => {});
+      }).catch((err) => {
+        console.error(
+          JSON.stringify({
+            level: "warn",
+            msg: "verification_email_failed",
+            userId: user.id,
+            err: err instanceof Error ? err.message : String(err),
+          })
+        );
+      });
     }
     return NextResponse.json({
       ok: true,
@@ -28,5 +37,3 @@ export const POST = withApi(
   },
   { body: schema, rateLimit: "emailVerify" }
 );
-
-void clientIp;

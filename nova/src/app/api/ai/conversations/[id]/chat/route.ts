@@ -1,11 +1,10 @@
-import { NextRequest } from "next/server";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/server/auth/session";
 import { startAIChat } from "@/server/ai/chat";
-import { clientIp } from "@/server/security/api";
+import { ApiError, clientIp, isSameOriginRequest } from "@/server/security/api";
 import { checkLimit } from "@/server/security/rate-limit";
-import { prisma } from "@/server/db";
+import { audit } from "@/server/audit";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -20,11 +19,12 @@ const bodySchema = z.object({
  *
  * Events:
  *   event: delta   data: {"text":"..."}
- *   event: done    data: {"messageId":"...","usage":{...}}
+ *   event: done    data: {"messageId":"..."}
  *   event: error   data: {"message":"..."}
  *
- * The stream is an authorized, per-user rate-limited pipeline. Provider
- * errors never leak credentials — messages are scrubbed at the adapter layer.
+ * The stream is an authorized, per-user rate-limited pipeline with the same
+ * CSRF/origin protections as JSON routes. Provider errors never leak
+ * credentials or raw internals to the client.
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   let auth;
@@ -34,17 +34,36 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     return NextResponse.json({ error: { code: "unauthorized", message: "Authentication required" } }, { status: 401 });
   }
 
-  const limit = checkLimit("aiRequest", `${auth.userId}:${clientIp(req)}`);
-  if (!limit.allowed) {
-    return NextResponse.json({ error: { code: "rate_limited", message: "Too many AI requests" } }, { status: 429 });
+  const contentType = req.headers.get("content-type") ?? "";
+  if (!contentType.includes("application/json")) {
+    return NextResponse.json(
+      { error: { code: "unsupported_media_type", message: "Content-Type must be application/json" } },
+      { status: 415 }
+    );
+  }
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: { code: "csrf_origin_mismatch", message: "Cross-origin request rejected" } }, { status: 403 });
   }
 
-  const { id } = await (ctx as Params)["params"];
+  const limit = checkLimit("aiRequest", `${auth.userId}:${clientIp(req)}`);
+  if (!limit.allowed) {
+    await audit(auth.userId, "AI_RATE_LIMITED", { ip: clientIp(req) });
+    return NextResponse.json(
+      { error: { code: "rate_limited", message: "Too many AI requests" } },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterSec) } }
+    );
+  }
+
   let body: z.infer<typeof bodySchema>;
   try {
     body = bodySchema.parse(await req.json());
   } catch {
     return NextResponse.json({ error: { code: "validation_error", message: "Invalid body" } }, { status: 400 });
+  }
+
+  const { id } = await (ctx as Params)["params"];
+  if (!id || id.length > 64) {
+    return NextResponse.json({ error: { code: "validation_error", message: "Invalid conversation id" } }, { status: 400 });
   }
 
   let stream: AsyncGenerator<unknown, void, undefined>;
@@ -58,10 +77,19 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     });
     stream = result.stream as AsyncGenerator<unknown, void, undefined>;
   } catch (err) {
-    const status = (err as { status?: number }).status ?? 500;
-    const code = (err as { code?: string }).code ?? "ai_error";
-    const message = err instanceof Error ? err.message : "AI request failed";
-    return NextResponse.json({ error: { code, message } }, { status });
+    if (err instanceof ApiError) {
+      return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: err.status });
+    }
+    console.error(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        level: "error",
+        msg: "ai_chat_start_failed",
+        userId: auth.userId,
+        err: err instanceof Error ? err.stack : String(err),
+      })
+    );
+    return NextResponse.json({ error: { code: "ai_error", message: "AI request failed" } }, { status: 500 });
   }
 
   const encoder = new TextEncoder();
@@ -75,12 +103,34 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
           const e = ev as { type: string; text?: string; id?: string; message?: string };
           if (e.type === "text-delta") send("delta", { text: e.text });
           else if (e.type === "assistant-message") send("done", { messageId: e.id });
-          else if (e.type === "error") send("error", { message: e.message });
+          else if (e.type === "error") {
+            console.error(
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                level: "error",
+                msg: "ai_chat_provider_error",
+                userId: auth.userId,
+                conversationId: id,
+                err: e.message?.slice(0, 300),
+              })
+            );
+            send("error", { message: "AI provider request failed" });
+          }
           // usage/tool events stay server-side (audit) — not exposed to client
         }
         send("end", {});
       } catch (err) {
-        send("error", { message: err instanceof Error ? err.message : "stream failed" });
+        console.error(
+          JSON.stringify({
+            ts: new Date().toISOString(),
+            level: "error",
+            msg: "ai_chat_stream_failed",
+            userId: auth.userId,
+            conversationId: id,
+            err: err instanceof Error ? err.stack : String(err),
+          })
+        );
+        send("error", { message: "AI stream interrupted" });
         send("end", {});
       } finally {
         controller.close();
@@ -97,5 +147,3 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     },
   });
 }
-
-void prisma;

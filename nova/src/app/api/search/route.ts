@@ -3,6 +3,7 @@ import { z } from "zod";
 import { withApi } from "@/server/security/api";
 import { prisma } from "@/server/db";
 import { searchMessages } from "@/server/services/messages";
+import { visibleAvatarMap } from "@/server/security/privacy";
 
 const querySchema = z.object({
   q: z.string().max(200).optional(),
@@ -25,7 +26,7 @@ export const GET = withApi(
     const q = (query.q ?? "").trim();
     if (q.length === 0) return NextResponse.json({ messages: [], users: [] });
 
-    const [messages, users] = await Promise.all([
+    const [messages, rawUsers] = await Promise.all([
       query.scope === "users" ? Promise.resolve([]) : searchMessages(auth!.userId, q, {
         conversationId: query.conversationId,
         senderId: query.senderId,
@@ -41,10 +42,21 @@ export const GET = withApi(
             { displayName: { contains: q.slice(0, 60) } },
           ],
         },
-        select: { id: true, username: true, displayName: true, avatarFileId: true, statusText: true },
+        select: {
+          id: true, username: true, displayName: true, avatarFileId: true,
+          statusText: true, privacyJson: true,
+        },
         take: 10,
       }),
     ]);
+    const avatarMap = await visibleAvatarMap(auth!.userId, rawUsers);
+    const users = rawUsers.map((u) => ({
+      id: u.id,
+      username: u.username,
+      displayName: u.displayName,
+      avatarFileId: avatarMap.get(u.id) ?? null,
+      statusText: u.statusText,
+    }));
     return NextResponse.json({ messages, users });
   },
   { auth: true, rateLimit: "search", userRateLimit: "search" }

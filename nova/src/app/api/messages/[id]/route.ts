@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { withApi } from "@/server/security/api";
+import { audit } from "@/server/audit";
 import { editMessage, deleteMessage, toggleReaction, pinMessage, forwardMessages, editMessageSchema } from "@/server/services/messages";
 
 
@@ -20,9 +21,10 @@ const deleteSchema = z.object({ forAll: z.boolean().default(true) });
 
 /** DELETE /api/messages/:id — delete (sender or moderator). */
 export const DELETE = withApi(
-  async ({ auth, body, params }) => {
+  async ({ auth, body, params, ip }) => {
     const id = params.id!;
     await deleteMessage(id, auth!.userId, body?.forAll ?? true);
+    await audit(auth!.userId, "MESSAGE_DELETED", { ip, targetId: id, targetType: "message" });
     return NextResponse.json({ ok: true });
   },
   { auth: true, body: deleteSchema }

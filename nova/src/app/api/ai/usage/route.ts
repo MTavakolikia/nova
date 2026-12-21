@@ -3,6 +3,7 @@ import { z } from "zod";
 import { withApi } from "@/server/security/api";
 import { prisma } from "@/server/db";
 import { usageSummary } from "@/server/ai/usage";
+import { publicModelCatalog } from "@/server/ai/registry";
 import { audit } from "@/server/audit";
 
 /** GET /api/ai/usage — usage history for the caller. */
@@ -35,6 +36,48 @@ const settingsSchema = z.object({
 export const PATCH = withApi(
   async ({ auth, body, ip }) => {
     const input = body!;
+    let defaultModelId: string | undefined;
+    if (input.defaultProvider || input.defaultModel) {
+      if (!input.defaultProvider || !input.defaultModel) {
+        return NextResponse.json(
+          { error: { code: "bad_request", message: "defaultProvider and defaultModel must be provided together" } },
+          { status: 400 }
+        );
+      }
+      const entry = publicModelCatalog().find(
+        (m) => m.provider === input.defaultProvider && m.modelKey === input.defaultModel
+      );
+      if (!entry) {
+        return NextResponse.json(
+          { error: { code: "bad_request", message: "Unknown default provider or model" } },
+          { status: 400 }
+        );
+      }
+      const provider = await prisma.aIProvider.upsert({
+        where: { key: entry.provider },
+        update: { enabled: true, displayName: entry.providerName },
+        create: { key: entry.provider, displayName: entry.providerName },
+      });
+      const model = await prisma.aIModel.upsert({
+        where: { providerId_modelKey: { providerId: provider.id, modelKey: entry.modelKey } },
+        update: {
+          enabled: true,
+          displayName: entry.displayName,
+          contextWindow: entry.contextWindow,
+          supportsTools: entry.supportsTools,
+          supportsVision: entry.supportsVision,
+        },
+        create: {
+          providerId: provider.id,
+          modelKey: entry.modelKey,
+          displayName: entry.displayName,
+          contextWindow: entry.contextWindow,
+          supportsTools: entry.supportsTools,
+          supportsVision: entry.supportsVision,
+        },
+      });
+      defaultModelId = model.id;
+    }
     await prisma.userAISettings.upsert({
       where: { userId: auth!.userId },
       update: {
@@ -42,8 +85,16 @@ export const PATCH = withApi(
         ...(input.allowTools !== undefined ? { allowTools: input.allowTools } : {}),
         ...(input.providerConsent !== undefined ? { providerConsent: input.providerConsent } : {}),
         ...(input.retentionDays !== undefined ? { retentionDays: input.retentionDays } : {}),
+        ...(defaultModelId ? { defaultModelId } : {}),
       },
-      create: { userId: auth!.userId },
+      create: {
+        userId: auth!.userId,
+        ...(input.dailyTokenLimit !== undefined ? { dailyTokenLimit: input.dailyTokenLimit } : {}),
+        ...(input.allowTools !== undefined ? { allowTools: input.allowTools } : {}),
+        ...(input.providerConsent !== undefined ? { providerConsent: input.providerConsent } : {}),
+        ...(input.retentionDays !== undefined ? { retentionDays: input.retentionDays } : {}),
+        ...(defaultModelId ? { defaultModelId } : {}),
+      },
     });
     await audit(auth!.userId, "AI_SETTINGS_UPDATED", { ip, meta: { keys: Object.keys(input) } });
     return NextResponse.json({ ok: true });
@@ -62,6 +113,11 @@ export const DELETE = withApi(
       data: { deletedAt: new Date() },
     });
     await prisma.aIExecution.deleteMany({ where: { userId: auth!.userId } });
+    await prisma.aIUsage.deleteMany({ where: { userId: auth!.userId } });
+    await prisma.userAISettings.updateMany({
+      where: { userId: auth!.userId },
+      data: { defaultModelId: null },
+    });
     await audit(auth!.userId, "AI_HISTORY_CLEARED", { ip });
     return NextResponse.json({ ok: true });
   },

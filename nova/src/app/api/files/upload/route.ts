@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { withApi, clientIp } from "@/server/security/api";
+import { createHash } from "node:crypto";
+import { withApi } from "@/server/security/api";
 import { prisma } from "@/server/db";
-import { putObject, randomObjectKey, detectFileFamily, scanFile, isValidExt } from "@/server/storage";
+import { putObject, deleteObject, randomObjectKey, detectFileFamily, scanFile, isValidExt } from "@/server/storage";
 import { audit } from "@/server/audit";
 
 /**
@@ -53,13 +54,31 @@ export const POST = withApi(
       return NextResponse.json({ error: { code: "signature_mismatch", message: "File content does not match its extension" } }, { status: 415 });
     }
 
+    // Deduplicate identical uploads by the same owner (content-addressed).
+    const checksum = createHash("sha256").update(buffer).digest("hex");
+    const existing = await prisma.fileAsset.findFirst({
+      where: {
+        ownerId: auth!.userId,
+        checksum,
+        size: buffer.length,
+        deletedAt: null,
+        scanStatus: { not: "FLAGGED" },
+      },
+      select: { id: true, name: true, mimeType: true, size: true, width: true, height: true },
+    });
+    if (existing) {
+      return NextResponse.json({ file: existing, deduplicated: true });
+    }
+
     const key = randomObjectKey(name);
-    const stored = await putObject(buffer, key);
+    // Scan BEFORE persisting to storage so rejected uploads never leave blobs.
     const scanStatus = await scanFile(key, buffer);
     if (scanStatus === "FLAGGED") {
-      await audit(auth!.userId, "FILE_FLAGGED", { ip, meta: { size: stored.size } });
+      await audit(auth!.userId, "FILE_FLAGGED", { ip, meta: { size: buffer.length } });
       return NextResponse.json({ error: { code: "scan_flagged", message: "File failed security scanning" } }, { status: 422 });
     }
+
+    const stored = await putObject(buffer, key);
 
     // Image dimensions (only for PNG/JPEG/GIF via quick header parse)
     let width: number | null = null;
@@ -70,20 +89,27 @@ export const POST = withApi(
       height = dims?.height ?? null;
     }
 
-    const asset = await prisma.fileAsset.create({
-      data: {
-        ownerId: auth!.userId,
-        storageKey: stored.key,
-        name,
-        mimeType: file.type || guessMime(ext),
-        size: stored.size,
-        checksum: stored.checksum,
-        width,
-        height,
-        scanStatus,
-      },
-      select: { id: true, name: true, mimeType: true, size: true, width: true, height: true },
-    });
+    let asset;
+    try {
+      asset = await prisma.fileAsset.create({
+        data: {
+          ownerId: auth!.userId,
+          storageKey: stored.key,
+          name,
+          mimeType: file.type || guessMime(ext),
+          size: stored.size,
+          checksum: stored.checksum,
+          width,
+          height,
+          scanStatus,
+        },
+        select: { id: true, name: true, mimeType: true, size: true, width: true, height: true },
+      });
+    } catch (err) {
+      // Never leave an orphan object when the metadata write fails.
+      await deleteObject(stored.key).catch(() => {});
+      throw err;
+    }
     await audit(auth!.userId, "FILE_UPLOAD", { ip, meta: { size: stored.size, mime: asset.mimeType } });
     return NextResponse.json({ file: asset });
   },
@@ -103,8 +129,12 @@ function guessMime(ext: string): string {
 
 function imageDimensions(buf: Buffer): { width: number; height: number } | null {
   try {
-    // PNG IHDR
-    if (buf.length > 24 && buf[12] === 0x49 && buf[16] === 0x49 && buf[20] === 0x48) {
+    // PNG IHDR: signature (8) + length (4) + "IHDR" (4) + width (4) + height (4)
+    if (
+      buf.length > 24 &&
+      buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) &&
+      buf.subarray(12, 16).toString("latin1") === "IHDR"
+    ) {
       return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
     }
     // JPEG SOF
@@ -127,5 +157,3 @@ function imageDimensions(buf: Buffer): { width: number; height: number } | null 
   } catch { /* fallthrough */ }
   return null;
 }
-
-void clientIp;

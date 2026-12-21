@@ -4,6 +4,7 @@ import { withApi } from "@/server/security/api";
 import { prisma } from "@/server/db";
 import { revokeAllSessions } from "@/server/auth/session";
 import { audit } from "@/server/audit";
+import { getHub } from "@/server/realtime";
 
 const privacySchema = z.object({
   lastSeen: z.enum(["everyone", "contacts", "nobody"]).optional(),
@@ -60,6 +61,7 @@ export const PATCH = withApi(
       },
     });
     await audit(auth!.userId, "SETTINGS_UPDATED", { ip, meta: { sections: Object.keys(input) } });
+    if (input.privacy) getHub()?.scheduleBroadcastPresence();
     return NextResponse.json({ privacy, notifications, preferences });
   },
   { auth: true, body: patchSchema }
@@ -128,6 +130,7 @@ export const DELETE = withApi(
       },
     });
     await revokeAllSessions(auth!.userId);
+    getHub()?.closeUserSockets(auth!.userId);
     await audit(null, "ACCOUNT_DELETED", { ip, targetId: auth!.userId, targetType: "user" });
     return NextResponse.json({ ok: true });
   },

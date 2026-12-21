@@ -100,6 +100,7 @@ export const en = {
   usageToday: "Tokens today",
   dailyLimit: "Daily limit",
   aiToolsEnabled: "AI tools",
+  aiConsent: "Allow sending AI data to providers",
   aiConsentNote: "AI features send message content to the selected provider. You control this in Settings → AI.",
   // settings
   profile: "Profile",
@@ -226,6 +227,7 @@ export const fa: typeof en = {
   usageToday: "توکن امروز",
   dailyLimit: "سقف روزانه",
   aiToolsEnabled: "ابزارهای هوشمند",
+  aiConsent: "اجازه ارسال داده‌های هوش مصنوعی به سرویس‌دهنده",
   aiConsentNote: "امکانات هوش مصنوعی محتوای پیام را به سرویس‌دهنده انتخابی می‌فرستند؛ در تنظیمات کنترلش کنید.",
   profile: "پروفایل",
   privacy: "حریم خصوصی",

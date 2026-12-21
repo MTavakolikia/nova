@@ -14,7 +14,11 @@ export const GET = withApi(
       take: limit,
     });
     const unread = await prisma.notification.count({
-      where: { userId: auth!.userId, readAt: null },
+      where: {
+        userId: auth!.userId,
+        readAt: null,
+        dataJson: { not: { contains: '"reminderAt"' } },
+      },
     });
     return NextResponse.json({
       notifications: notifications.map((n) => ({

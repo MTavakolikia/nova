@@ -113,8 +113,10 @@ export async function isBlockedBetween(userA: string, userB: string): Promise<bo
   return block !== null;
 }
 
-/** File access authorization: file must be the caller's own upload or an
- *  attachment inside a conversation the caller is a member of. */
+/** File access authorization: file must be the caller's own upload, a visible
+ *  user avatar allowed by that user's profile-photo privacy setting, a
+ *  conversation avatar for a conversation the caller belongs to, or an
+ *  attachment in a conversation the caller is a member of. */
 export async function canAccessFile(fileId: string, userId: string): Promise<boolean> {
   const file = await prisma.fileAsset.findFirst({
     where: { id: fileId, deletedAt: null },
@@ -122,13 +124,61 @@ export async function canAccessFile(fileId: string, userId: string): Promise<boo
   });
   if (!file) return false;
   if (file.ownerId === userId) return true;
+
+  // User avatar: respect the owner's profilePhoto privacy setting.
+  const avatarOwner = await prisma.user.findFirst({
+    where: { avatarFileId: fileId, deletedAt: null },
+    select: { id: true, privacyJson: true },
+  });
+  if (avatarOwner) {
+    let photoSetting: unknown = "everyone";
+    try {
+      photoSetting = (JSON.parse(avatarOwner.privacyJson || "{}") as { profilePhoto?: unknown }).profilePhoto ?? "everyone";
+    } catch {
+      photoSetting = "everyone";
+    }
+    if (photoSetting === "everyone") return true;
+    if (photoSetting === "contacts") {
+      const reverseContact = await prisma.contact.findFirst({
+        where: { ownerId: avatarOwner.id, contactId: userId },
+        select: { id: true },
+      });
+      return reverseContact !== null;
+    }
+    return false;
+  }
+
+  // Conversation avatar: any active member may view it.
+  const conversationAvatar = await prisma.conversation.findFirst({
+    where: { avatarFileId: fileId, deletedAt: null },
+    select: { id: true },
+  });
+  if (conversationAvatar) {
+    const member = await prisma.conversationMember.findFirst({
+      where: { conversationId: conversationAvatar.id, userId, leftAt: null },
+      select: { id: true },
+    });
+    return member !== null;
+  }
+
+  // Message attachment: visible message in a conversation the caller belongs to.
   const attachment = await prisma.messageAttachment.findFirst({
-    where: { fileId },
-    select: { message: { select: { conversation: { select: { id: true } } } } },
+    where: {
+      fileId,
+      message: {
+        deletedAt: null,
+        OR: [
+          { scheduledFor: null },
+          { publishedAt: { not: null } },
+          { senderId: userId },
+        ],
+      },
+    },
+    select: { message: { select: { conversationId: true } } },
   });
   if (!attachment) return false;
   const member = await prisma.conversationMember.findFirst({
-    where: { conversationId: attachment.message.conversation.id, userId, leftAt: null },
+    where: { conversationId: attachment.message.conversationId, userId, leftAt: null },
     select: { id: true },
   });
   return member !== null;

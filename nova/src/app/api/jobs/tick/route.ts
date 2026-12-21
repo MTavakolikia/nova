@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { publishScheduledMessages } from "@/server/services/messages";
 import { prisma } from "@/server/db";
 import { getHub } from "@/server/realtime";
@@ -6,50 +7,81 @@ import { getHub } from "@/server/realtime";
 /**
  * POST /api/jobs/tick — background job runner.
  *
- * In-process timers cannot live inside Next route handlers across serverless
- * invocations, so the custom server (server.js) calls this endpoint on an
- * interval with a bearer secret; external schedulers (cron, Kubernetes CronJob,
- * GitHub Actions) can hit the same endpoint. Protected by CRON_SECRET.
+ * Protected by CRON_SECRET (constant-time bearer comparison). Called by the
+ * custom server's in-process scheduler (server.js) or any external scheduler
+ * (systemd timer, cron, Kubernetes CronJob). Handler failures are logged
+ * server-side and reported with a generic status — internal error messages
+ * are never returned to callers.
  */
 export async function POST(req: NextRequest) {
-  const secret = process.env.CRON_SECRET;
-  const auth = req.headers.get("authorization");
-  if (!secret || auth !== `Bearer ${secret}`) {
+  const secret = process.env.CRON_SECRET ?? "";
+  const auth = req.headers.get("authorization") ?? "";
+  const configured = secret.length >= 16 && !/change[_-]?me/i.test(secret);
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  const authorized =
+    configured &&
+    timingSafeEqual(digest(auth), digest(`Bearer ${secret}`));
+  if (!authorized) {
     return NextResponse.json({ error: { code: "unauthorized" } }, { status: 401 });
   }
 
   const results: Record<string, number | string> = {};
+  const failed = (job: string, err: unknown) => {
+    console.error(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        level: "error",
+        msg: "job_failed",
+        job,
+        err: err instanceof Error ? err.message : String(err),
+      })
+    );
+    results[job] = "failed";
+  };
 
   // 1. Publish due scheduled messages
   try {
     results.publishedMessages = await publishScheduledMessages();
   } catch (err) {
-    results.publishedMessages = String(err instanceof Error ? err.message : err);
+    failed("publishedMessages", err);
   }
 
-  // 2. Deliver due reminders (notifications created with future createdAt by
-  //    the AI reminder tool are published to the feed when due)
+  // 2. Deliver due reminders. The notification data carries reminderAt while
+  //    pending; once published we remove reminderAt and set published=true so
+  //    the notification feed (which excludes pending reminder rows) includes it.
   try {
     const due = await prisma.notification.findMany({
       where: { dataJson: { contains: '"reminderAt"' }, readAt: null },
-      take: 50,
+      take: 100,
     });
     let delivered = 0;
     const hub = getHub();
+    const now = new Date();
     for (const n of due) {
-      const data = safeParse(n.dataJson) as { reminderAt?: string; published?: boolean };
-      if (data?.reminderAt && !data.published && new Date(data.reminderAt) <= new Date()) {
-        await prisma.notification.update({
-          where: { id: n.id },
-          data: { createdAt: new Date(), dataJson: JSON.stringify({ ...data, published: true }) },
+      const data = safeParse(n.dataJson) as { reminderAt?: string; published?: boolean } | null;
+      if (!data?.reminderAt) continue;
+      if (data.published) continue;
+      const dueAt = new Date(data.reminderAt);
+      if (Number.isNaN(dueAt.getTime()) || dueAt > now) continue;
+      const { reminderAt: _reminderAt, ...rest } = data;
+      const updated = await prisma.notification.updateMany({
+        where: { id: n.id, readAt: null },
+        data: {
+          createdAt: now,
+          dataJson: JSON.stringify({ ...rest, published: true }),
+        },
+      });
+      if (updated.count > 0) {
+        hub?.publishToUser(n.userId, {
+          type: "notification",
+          notification: { id: n.id, title: n.title, body: n.body, type: "REMINDER" },
         });
-        hub?.publishToUser(n.userId, { type: "notification", notification: { id: n.id, title: n.title, body: n.body, type: "REMINDER" } });
         delivered++;
       }
     }
     results.reminders = delivered;
   } catch (err) {
-    results.reminders = String(err instanceof Error ? err.message : err);
+    failed("reminders", err);
   }
 
   // 3. Housekeeping: expire stale verification tokens
@@ -59,7 +91,33 @@ export async function POST(req: NextRequest) {
     });
     results.expiredTokens = removed.count;
   } catch (err) {
-    results.expiredTokens = String(err instanceof Error ? err.message : err);
+    failed("expiredTokens", err);
+  }
+
+  // 4. Retention: purge AI messages older than each user's retention window.
+  try {
+    const settings = await prisma.userAISettings.findMany({
+      select: { userId: true, retentionDays: true },
+    });
+    let purged = 0;
+    for (const s of settings) {
+      const cutoff = new Date(Date.now() - Math.max(1, s.retentionDays) * 24 * 3600 * 1000);
+      const convs = await prisma.aIConversation.findMany({
+        where: { userId: s.userId },
+        select: { id: true },
+      });
+      if (convs.length === 0) continue;
+      const res = await prisma.aIMessage.deleteMany({
+        where: {
+          conversationId: { in: convs.map((c) => c.id) },
+          createdAt: { lt: cutoff },
+        },
+      });
+      purged += res.count;
+    }
+    results.purgedAIMessages = purged;
+  } catch (err) {
+    failed("purgedAIMessages", err);
   }
 
   return NextResponse.json({ ok: true, results });

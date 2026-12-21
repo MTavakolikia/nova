@@ -1,14 +1,11 @@
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db";
 import { ApiError } from "@/server/security/api";
-import { audit } from "@/server/audit";
 import { getHub } from "@/server/realtime";
-import {
-  canPost, isAdmin, messagePermissions, requireMembership, slowModeRemainingMs,
-  type Membership,
-} from "@/server/policies/conversations";
+import { canPost, messagePermissions, requireMembership, slowModeRemainingMs } from "@/server/policies/conversations";
 import { parseSettings } from "./conversations";
-import { getEnv } from "@/lib/env";
+import { visibleAvatarMap } from "@/server/security/privacy";
 
 // ---------------------------------------------------------------------------
 // Validation
@@ -145,6 +142,7 @@ export async function listMessages(
     // Scheduled messages are visible only to their author until published
     OR: [
       { scheduledFor: null },
+      { publishedAt: { not: null } },
       { senderId: userId },
     ],
     ...(query.before ? { seq: { lt: query.before } } : {}),
@@ -155,7 +153,7 @@ export async function listMessages(
     orderBy: { seq: query.after ? "asc" : "desc" },
     take: query.limit + 1,
     include: {
-      sender: { select: { id: true, displayName: true, username: true, avatarFileId: true } },
+      sender: { select: { id: true, displayName: true, username: true, avatarFileId: true, privacyJson: true } },
       attachments: true,
       reactions: { select: { emoji: true, userId: true } },
       replyTo: { select: { id: true, content: true, sender: { select: { displayName: true } } } },
@@ -163,10 +161,19 @@ export async function listMessages(
   });
   const hasMore = rows.length > query.limit;
   const page = hasMore ? rows.slice(0, query.limit) : rows;
+  const avatarMap = await visibleAvatarMap(
+    userId,
+    page
+      .filter((r) => r.sender !== null)
+      .map((r) => r.sender!)
+  );
   const messages: SerializedMessage[] = [];
   for (const row of page) {
     const state = await computeMessageState(row.id, row.senderId, userId);
-    messages.push(serializeMessage(row as unknown as DbMessage, { state }));
+    const safeRow = row.sender
+      ? { ...row, sender: { ...row.sender, avatarFileId: avatarMap.get(row.sender.id) ?? null } }
+      : row;
+    messages.push(serializeMessage(safeRow as unknown as DbMessage, { state }));
   }
   void m;
   return { messages: query.after ? messages : messages.reverse(), hasMore };
@@ -194,10 +201,20 @@ export async function sendMessage(
     }
   }
 
-  // Reply target must belong to the same conversation
+  // Reply target must belong to the same conversation and be visible to the
+  // sender (unpublished scheduled messages of others stay hidden).
   if (input.replyToId) {
     const replyTo = await prisma.message.findFirst({
-      where: { id: input.replyToId, conversationId },
+      where: {
+        id: input.replyToId,
+        conversationId,
+        deletedAt: null,
+        OR: [
+          { scheduledFor: null },
+          { publishedAt: { not: null } },
+          { senderId: userId },
+        ],
+      },
       select: { id: true },
     });
     if (!replyTo) throw new ApiError(400, "bad_request", "Invalid reply target");
@@ -205,86 +222,115 @@ export async function sendMessage(
 
   // Attachments must reference files the user owns (validated below, after the
   // message row exists so attachment rows can reference it).
+  let attachmentFiles: Array<{
+    id: string; mimeType: string; name: string; size: number;
+    width: number | null; height: number | null; duration: number | null;
+  }> = [];
   if (input.attachmentIds.length > 0) {
+    const uniqueIds = [...new Set(input.attachmentIds)];
     const files = await prisma.fileAsset.findMany({
-      where: { id: { in: input.attachmentIds }, ownerId: userId, deletedAt: null, scanStatus: { not: "FLAGGED" } },
-      select: { id: true },
+      where: { id: { in: uniqueIds }, ownerId: userId, deletedAt: null, scanStatus: { not: "FLAGGED" } },
+      select: { id: true, mimeType: true, name: true, size: true, width: true, height: true, duration: true },
     });
-    if (files.length !== input.attachmentIds.length) {
+    if (files.length !== uniqueIds.length) {
       throw new ApiError(400, "bad_request", "Invalid or unscanned attachment reference");
     }
+    attachmentFiles = files;
   }
 
-  // Global message ordering: seq is allocated inside a transaction
-  const message = await prisma.$transaction(async (tx) => {
-    const max = await tx.message.aggregate({ _max: { seq: true } });
-    return tx.message.create({
+  // Global message ordering: seq is allocated inside a transaction with a
+  // bounded retry so concurrent writers never collide on the unique seq.
+  // A schedule time in the past publishes immediately.
+  const scheduled = Boolean(input.scheduledFor && input.scheduledFor.getTime() > Date.now());
+  const message = await allocateSeqAndCreate((tx, seq) =>
+    tx.message.create({
       data: {
         conversationId,
         senderId: userId,
-        seq: (max._max.seq ?? 0) + 1,
+        seq,
         type: input.type,
         content: input.content,
         payloadJson: input.payload ? JSON.stringify(input.payload) : null,
         replyToId: input.replyToId,
         scheduledFor: input.scheduledFor ?? null,
-        publishedAt: input.scheduledFor ? null : new Date(),
+        publishedAt: scheduled ? null : new Date(),
+        ...(attachmentFiles.length > 0
+          ? {
+              attachments: {
+                create: attachmentFiles.map((f) => ({
+                  fileId: f.id,
+                  kind: kindFromMime(f.mimeType),
+                  name: f.name.slice(0, 255),
+                  size: f.size,
+                  mimeType: f.mimeType,
+                  width: f.width,
+                  height: f.height,
+                  duration: f.duration,
+                })),
+              },
+            }
+          : {}),
       },
       include: messageInclude,
-    });
-  });
+    })
+  );
 
-  // Bind attachments (files were ownership-validated above)
-  if (input.attachmentIds.length > 0) {
-    const uniqueIds = [...new Set(input.attachmentIds)];
-    const files = await prisma.fileAsset.findMany({
-      where: { id: { in: uniqueIds }, ownerId: userId },
-      select: { id: true, mimeType: true, name: true, size: true, width: true, height: true, duration: true },
+  if (!scheduled) {
+    await prisma.conversation.update({
+      where: { id: conversationId },
+      data: { lastMessageAt: new Date() },
     });
-    await prisma.messageAttachment.createMany({
-      data: files.map((f) => ({
-        messageId: message.id,
-        fileId: f.id,
-        kind: kindFromMime(f.mimeType),
-        name: f.name.slice(0, 255),
-        size: f.size,
-        mimeType: f.mimeType,
-        width: f.width,
-        height: f.height,
-        duration: f.duration,
-      })),
-      
+    await prisma.conversationMember.updateMany({
+      where: { conversationId, userId },
+      data: { lastReadSeq: message.seq },
     });
   }
-
-  await prisma.conversation.update({
-    where: { id: conversationId },
-    data: { lastMessageAt: new Date() },
-  });
-  await prisma.conversationMember.updateMany({
-    where: { conversationId, userId },
-    data: { lastReadSeq: message.seq },
-  });
 
   const serialized = serializeMessage(message as unknown as DbMessage, { state: "sent" });
 
   // Real-time fan-out to all member devices (except sender's other tabs see it too)
   const hub = getHub();
-  if (hub && !input.scheduledFor) {
+  if (hub && !scheduled) {
     await hub.publishToMembers(conversationId, {
       type: "message:new",
       message: serialized,
       conversationId,
     });
-    // Notification fan-out for members with conversation open elsewhere is
-    // handled client-side from message:new; muted members filter locally and
-    // server-side notification records are created below.
   }
 
-  if (!input.scheduledFor) {
-    await createNotifications(m, message.id);
+  if (!scheduled) {
+    await createNotifications(conversationId, message.id);
   }
   return serialized;
+}
+
+function isRetryableSeqError(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code;
+  return code === "P2002" || code === "P2034";
+}
+
+/**
+ * Allocate the next global message sequence and create the row in a single
+ * transaction. SQLite serializes writers, but concurrent readers can still
+ * compute the same max — retry on a unique-seq collision.
+ */
+async function allocateSeqAndCreate<T>(
+  create: (tx: Prisma.TransactionClient, seq: number) => Promise<T>
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const max = await tx.message.aggregate({ _max: { seq: true } });
+        return create(tx, (max._max.seq ?? 0) + 1);
+      });
+    } catch (err) {
+      if (!isRetryableSeqError(err) || attempt === 5) throw err;
+      lastError = err;
+      await new Promise((resolve) => setTimeout(resolve, 15 * (attempt + 1)));
+    }
+  }
+  throw lastError;
 }
 
 const messageInclude = {
@@ -301,35 +347,57 @@ function kindFromMime(mime: string): string {
   return "DOCUMENT";
 }
 
-async function createNotifications(m: Membership, messageId: string): Promise<void> {
-  const members = await prisma.conversationMember.findMany({
-    where: { conversationId: m.conversation.id, leftAt: null, muted: false },
-    select: { userId: true, notifJson: true, conversation: { select: { title: true, type: true } } },
-  });
+function parseJsonObject(json: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(json || "{}");
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+async function createNotifications(conversationId: string, messageId: string): Promise<void> {
   const msg = await prisma.message.findUnique({
     where: { id: messageId },
-    select: { content: true, sender: { select: { id: true, displayName: true } } },
+    select: {
+      content: true,
+      senderId: true,
+      sender: { select: { displayName: true } },
+      conversation: { select: { id: true, title: true, type: true } },
+    },
   });
   if (!msg) return;
+  const conversation = msg.conversation;
+  const members = await prisma.conversationMember.findMany({
+    where: { conversationId, leftAt: null, muted: false, userId: { not: msg.senderId ?? undefined } },
+    select: {
+      userId: true,
+      notifJson: true,
+      user: { select: { notifJson: true } },
+    },
+  });
   const title =
-    m.conversation.type === "PRIVATE"
+    conversation.type === "PRIVATE"
       ? msg.sender?.displayName ?? "New message"
-      : `${m.conversation.title ?? "Group"} · ${msg.sender?.displayName ?? "New message"}`;
-  // Preview only for non-private conversations to reduce sensitive exposure in
-  // notification surfaces (see docs/security.md § Notifications).
-  const body =
-    m.conversation.type === "PRIVATE"
-      ? "You have a new message"
-      : msg.content ? msg.content.slice(0, 80) : "New message";
-  const rows = members
-    .filter((mem) => mem.userId !== msg.sender?.id)
-    .map((mem) => ({
+      : `${conversation.title ?? "Group"} · ${msg.sender?.displayName ?? "New message"}`;
+  const rows: Array<{ userId: string; type: string; title: string; body: string; dataJson: string }> = [];
+  for (const mem of members) {
+    const memberPrefs = parseJsonObject(mem.notifJson);
+    const userPrefs = parseJsonObject(mem.user?.notifJson ?? "{}");
+    if (memberPrefs.messages === false || memberPrefs.inAppMessages === false) continue;
+    if (userPrefs.inAppMessages === false) continue;
+    // Private-conversation previews are always generic; elsewhere users can
+    // opt out of content previews in notifications.
+    const allowPreview = conversation.type !== "PRIVATE" && userPrefs.previewMessages !== false;
+    const body = allowPreview && msg.content ? msg.content.slice(0, 80) : "You have a new message";
+    rows.push({
       userId: mem.userId,
       type: "MESSAGE",
       title,
       body,
-      dataJson: JSON.stringify({ conversationId: m.conversation.id, messageId }),
-    }));
+      dataJson: JSON.stringify({ conversationId: conversation.id, messageId }),
+    });
+  }
   if (rows.length > 0) {
     await prisma.notification.createMany({ data: rows });
     const hub = getHub();
@@ -348,6 +416,9 @@ export async function editMessage(messageId: string, userId: string, content: st
   });
   if (!msg || msg.deletedAt) throw new ApiError(404, "not_found", "Message not found");
   const m = await requireMembership(msg.conversationId, userId);
+  if (msg.scheduledFor && !msg.publishedAt && msg.senderId !== userId) {
+    throw new ApiError(404, "not_found", "Message not found");
+  }
   const perms = messagePermissions(m, userId, { senderId: msg.senderId });
   if (!perms.edit) throw new ApiError(403, "forbidden", "Only the sender can edit a message");
 
@@ -372,12 +443,20 @@ export async function deleteMessage(messageId: string, userId: string, forAll: b
   });
   if (!msg || msg.deletedAt) throw new ApiError(404, "not_found", "Message not found");
   const m = await requireMembership(msg.conversationId, userId);
+  if (msg.scheduledFor && !msg.publishedAt && msg.senderId !== userId) {
+    throw new ApiError(404, "not_found", "Message not found");
+  }
   const perms = messagePermissions(m, userId, { senderId: msg.senderId });
   if (!perms.delete) throw new ApiError(403, "forbidden", "Not allowed to delete this message");
 
+  // Delete-for-me semantics are not represented in the schema; refusing is
+  // safer than silently deleting the message for every participant.
+  if (!forAll) {
+    throw new ApiError(400, "bad_request", "Delete-for-me is not supported; use forAll=true");
+  }
   await prisma.message.update({
     where: { id: messageId },
-    data: { deletedAt: new Date(), deletedForAll: forAll },
+    data: { deletedAt: new Date(), deletedForAll: true },
   });
   const hub = getHub();
   hub?.publishToMembers(msg.conversationId, {
@@ -390,10 +469,13 @@ export async function deleteMessage(messageId: string, userId: string, forAll: b
 export async function toggleReaction(messageId: string, userId: string, emoji: string): Promise<void> {
   const msg = await prisma.message.findUnique({
     where: { id: messageId },
-    select: { id: true, conversationId: true, deletedAt: true },
+    select: { id: true, conversationId: true, deletedAt: true, senderId: true, scheduledFor: true, publishedAt: true },
   });
   if (!msg || msg.deletedAt) throw new ApiError(404, "not_found", "Message not found");
   await requireMembership(msg.conversationId, userId);
+  if (msg.scheduledFor && !msg.publishedAt && msg.senderId !== userId) {
+    throw new ApiError(404, "not_found", "Message not found");
+  }
   const existing = await prisma.messageReaction.findUnique({
     where: { messageId_userId_emoji: { messageId, userId, emoji } },
   });
@@ -418,10 +500,13 @@ export async function toggleReaction(messageId: string, userId: string, emoji: s
 export async function pinMessage(messageId: string, userId: string, pinned: boolean): Promise<void> {
   const msg = await prisma.message.findUnique({
     where: { id: messageId },
-    select: { id: true, conversationId: true, senderId: true, deletedAt: true },
+    select: { id: true, conversationId: true, senderId: true, deletedAt: true, scheduledFor: true, publishedAt: true },
   });
   if (!msg || msg.deletedAt) throw new ApiError(404, "not_found", "Message not found");
   const m = await requireMembership(msg.conversationId, userId);
+  if (msg.scheduledFor && !msg.publishedAt && msg.senderId !== userId) {
+    throw new ApiError(404, "not_found", "Message not found");
+  }
   const perms = messagePermissions(m, userId, { senderId: msg.senderId });
   if (!perms.pin) throw new ApiError(403, "forbidden", "Not allowed to pin in this conversation");
   await prisma.message.update({
@@ -438,36 +523,84 @@ export async function pinMessage(messageId: string, userId: string, pinned: bool
 }
 
 export async function forwardMessages(messageIds: string[], targetConversationIds: string[], userId: string): Promise<number> {
+  const uniqueTargets = [...new Set(targetConversationIds)];
+  const uniqueSources = [...new Set(messageIds)];
+  const sourceCache = new Map<string, Awaited<ReturnType<typeof loadForwardSource>>>();
+
+  async function loadForwardSource(mid: string) {
+    return prisma.message.findUnique({
+      where: { id: mid },
+      include: { attachments: true },
+    });
+  }
+
   let count = 0;
-  for (const target of targetConversationIds) {
-    const m = await requireMembership(target, userId);
-    if (!canPost(m)) throw new ApiError(403, "forbidden", "Cannot post in target conversation");
-    for (const mid of messageIds) {
-      const src = await prisma.message.findUnique({
-        where: { id: mid },
-        include: { attachments: true },
-      });
+  for (const target of uniqueTargets) {
+    const targetMembership = await requireMembership(target, userId);
+    if (!canPost(targetMembership)) throw new ApiError(403, "forbidden", "Cannot post in target conversation");
+    for (const mid of uniqueSources) {
+      if (!sourceCache.has(mid)) sourceCache.set(mid, await loadForwardSource(mid));
+      const src = sourceCache.get(mid);
       if (!src || src.deletedAt) continue;
+      // Never forward an unpublished scheduled message.
+      if (src.scheduledFor && !src.publishedAt) continue;
       // Authorization: sender can forward their own; others need membership of
       // the source conversation.
       if (src.senderId !== userId) {
         await requireMembership(src.conversationId, userId);
       }
-      await prisma.message.create({
-        data: {
-          conversationId: target,
-          senderId: userId,
-          seq: (await prisma.message.aggregate({ _max: { seq: true } }))._max.seq! + 1,
-          type: src.type,
-          content: src.content,
-          payloadJson: src.payloadJson,
-          forwardFromId: src.id,
-        },
+      const now = new Date();
+      const created = await allocateSeqAndCreate((tx, seq) =>
+        tx.message.create({
+          data: {
+            conversationId: target,
+            senderId: userId,
+            seq,
+            type: src.type,
+            content: src.content,
+            payloadJson: src.payloadJson,
+            forwardFromId: src.id,
+            publishedAt: now,
+            ...(src.attachments.length > 0
+              ? {
+                  attachments: {
+                    create: src.attachments.map((a) => ({
+                      fileId: a.fileId,
+                      kind: a.kind,
+                      name: a.name,
+                      size: a.size,
+                      mimeType: a.mimeType,
+                      width: a.width,
+                      height: a.height,
+                      duration: a.duration,
+                    })),
+                  },
+                }
+              : {}),
+          },
+          include: messageInclude,
+        })
+      );
+      await prisma.conversation.update({
+        where: { id: target },
+        data: { lastMessageAt: now },
+      });
+      await prisma.conversationMember.updateMany({
+        where: { conversationId: target, userId },
+        data: { lastReadSeq: created.seq },
+      });
+      const serialized = serializeMessage(created as unknown as DbMessage, { state: "sent" });
+      const hub = getHub();
+      hub?.publishToMembers(target, {
+        type: "message:new",
+        message: serialized,
+        conversationId: target,
+      });
+      await createNotifications(target, created.id).catch((err) => {
+        console.error(JSON.stringify({ level: "warn", msg: "forward_notification_failed", err: String((err as Error)?.message ?? err) }));
       });
       count++;
     }
-    const hub = getHub();
-    hub?.publishToMembers(target, { type: "conversation:updated", conversationId: target, actorId: userId });
   }
   return count;
 }
@@ -483,13 +616,16 @@ export async function publishScheduledMessages(): Promise<number> {
   });
   let count = 0;
   for (const msg of due) {
-    await prisma.message.update({
-      where: { id: msg.id },
-      data: { publishedAt: new Date() },
+    const now = new Date();
+    // Claim publication atomically so concurrent ticks cannot double-publish.
+    const claimed = await prisma.message.updateMany({
+      where: { id: msg.id, publishedAt: null, deletedAt: null },
+      data: { publishedAt: now },
     });
+    if (claimed.count === 0) continue;
     await prisma.conversation.update({
       where: { id: msg.conversationId },
-      data: { lastMessageAt: new Date() },
+      data: { lastMessageAt: now },
     });
     const full = await prisma.message.findUnique({ where: { id: msg.id }, include: messageInclude });
     if (full) {
@@ -497,6 +633,9 @@ export async function publishScheduledMessages(): Promise<number> {
       const serialized = serializeMessage(full as unknown as DbMessage, { state: "sent" });
       hub?.publishToMembers(msg.conversationId, { type: "message:new", message: serialized, conversationId: msg.conversationId });
     }
+    await createNotifications(msg.conversationId, msg.id).catch((err) => {
+      console.error(JSON.stringify({ level: "warn", msg: "scheduled_notification_failed", err: String((err as Error)?.message ?? err) }));
+    });
     count++;
   }
   return count;
@@ -526,6 +665,12 @@ export async function searchMessages(userId: string, q: string, opts: { conversa
       conversationId: { in: convIds },
       deletedAt: null,
       content: { contains: trimmed },
+      // Unpublished scheduled messages are only visible to their author.
+      OR: [
+        { scheduledFor: null },
+        { publishedAt: { not: null } },
+        { senderId: userId },
+      ],
       ...(opts.senderId ? { senderId: opts.senderId } : {}),
       ...(opts.type ? { type: opts.type } : {}),
       ...(opts.from || opts.to

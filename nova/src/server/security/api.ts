@@ -57,34 +57,52 @@ export function jsonError(status: number, code: string, message?: string, detail
   return NextResponse.json({ error: { code, message: message ?? code, details } }, { status });
 }
 
+function trustsProxy(): boolean {
+  const raw = process.env.TRUST_PROXY;
+  return raw === "true" || raw === "1" || (raw !== "false" && raw !== "0" && process.env.NODE_ENV !== "production");
+}
+
 /**
  * Candidate hosts the request is legitimately addressed to, used for
- * same-origin (CSRF) decisions. Behind a reverse proxy or sandbox gateway the
+ * same-origin (CSRF) decisions. Behind a trusted reverse proxy the
  * browser-facing host arrives in `x-forwarded-host` while the raw `Host`
- * header may carry the internal upstream name. Trusted-proxy headers are safe
- * to honor here: cross-site requests cannot set custom headers (forbidden
- * header names), so a CSRF attacker cannot forge `x-forwarded-host`.
+ * header may carry the internal upstream name — only honored when
+ * TRUST_PROXY is explicitly enabled.
  */
 function allowedRequestHosts(req: NextRequest): Set<string> {
   const hosts = new Set<string>();
-  const raw = (v: string | null) => {
+  const rawHeader = (v: string | null) => {
     if (!v) return;
     for (const part of v.split(",")) {
       const h = part.trim().toLowerCase();
       if (h) hosts.add(h);
     }
   };
-  raw(req.headers.get("host"));
-  raw(req.headers.get("x-forwarded-host"));
+  rawHeader(req.headers.get("host"));
+  if (trustsProxy()) rawHeader(req.headers.get("x-forwarded-host"));
   // Configured application origin and any explicitly trusted origins
-  // (comma-separated, e.g. TRUSTED_ORIGINS="https://nova.example.com,https://alt.example.com").
-  raw(process.env.APP_URL ?? null);
-  raw(process.env.TRUSTED_ORIGINS ?? null);
+  // (comma-separated URLs, e.g. TRUSTED_ORIGINS="https://nova.example.com,https://alt.example.com").
+  const rawOrigins = [process.env.APP_URL, process.env.TRUSTED_ORIGINS]
+    .filter((v): v is string => Boolean(v))
+    .join(",");
+  for (const part of rawOrigins.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      hosts.add(new URL(trimmed).host.toLowerCase());
+    } catch {
+      // Ignore malformed configured origins.
+    }
+  }
   return hosts;
 }
 
+function rejectedCrossSite(req: NextRequest): boolean {
+  return req.headers.get("sec-fetch-site")?.toLowerCase() === "cross-site";
+}
+
 /** Same-origin decision: the Origin host must match a legitimate request host. */
-function isSameOrigin(req: NextRequest, origin: string): boolean {
+export function isSameOrigin(req: NextRequest, origin: string): boolean {
   let originHost: string | null = null;
   try {
     originHost = new URL(origin).host.toLowerCase();
@@ -95,10 +113,28 @@ function isSameOrigin(req: NextRequest, origin: string): boolean {
   return allowedRequestHosts(req).has(originHost);
 }
 
+/** True when a mutating browser request is same-origin (or has no Origin header). */
+export function isSameOriginRequest(req: NextRequest): boolean {
+  if (rejectedCrossSite(req)) return false;
+  const origin = req.headers.get("origin");
+  return !origin || isSameOrigin(req, origin);
+}
+
 export function clientIp(req: NextRequest): string {
-  // Trust proxy headers only for rate-limit keying, never for authorization.
+  // Only trust forwarding headers when explicitly running behind a trusted
+  // reverse proxy. Otherwise any client could spoof X-Forwarded-For and
+  // bypass IP-keyed rate limits. In development we trust them by default to
+  // keep local tooling convenient; set TRUST_PROXY=false to disable.
+  if (!trustsProxy()) {
+    // server.js stamps the real peer address on this internal header (and
+    // overwrites any client-supplied value), so direct deployments still get
+    // per-client IP buckets without trusting spoofable forwarding headers.
+    return req.headers.get("x-nova-remote-ip")?.trim().slice(0, 64) || "local";
+  }
   const fwd = req.headers.get("x-forwarded-for");
-  return (fwd ? fwd.split(",")[0]!.trim() : null) ?? req.headers.get("x-real-ip") ?? "local";
+  const first = fwd?.split(",")[0]?.trim();
+  const ip = first || req.headers.get("x-real-ip")?.trim();
+  return ip ? ip.slice(0, 64) : "local";
 }
 
 export function withApi<TBody = undefined>(
@@ -118,7 +154,7 @@ export function withApi<TBody = undefined>(
           return jsonError(415, "unsupported_media_type", "Content-Type must be application/json or multipart/form-data");
         }
         const origin = req.headers.get("origin");
-        if (origin && !isSameOrigin(req, origin)) {
+        if (rejectedCrossSite(req) || (origin && !isSameOrigin(req, origin))) {
           console.warn(JSON.stringify({
             ts: new Date().toISOString(),
             level: "warn",

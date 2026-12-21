@@ -1,6 +1,6 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdir, writeFile, readFile, stat, unlink } from "node:fs/promises";
-import { dirname, join, normalize, resolve } from "node:path";
+import { dirname, join, normalize, resolve, sep } from "node:path";
 import { getEnv } from "@/lib/env";
 
 /**
@@ -56,14 +56,11 @@ export async function putObject(data: Buffer, key: string): Promise<StoredObject
   }
   const checksum = createHash("sha256").update(data).digest("hex");
   if (env.STORAGE_DRIVER === "s3") {
-    throw new Error(
-      "STORAGE_DRIVER=s3 requires the S3 adapter wiring (aws-sdk); see docs/deployment.md § Object storage"
-    );
+    await s3Request(env, "PUT", key, data);
+    return { key, size: data.length, checksum };
   }
   // Local driver — normalize against the base dir to defeat traversal.
-  const base = resolveSafeBase(env.STORAGE_LOCAL_DIR);
-  const target = normalize(join(base, key));
-  if (!target.startsWith(base)) throw new Error("invalid_storage_key");
+  const target = resolveLocalPath(env.STORAGE_LOCAL_DIR, key);
   await mkdir(dirname(target), { recursive: true });
   await writeFile(target, data, { mode: 0o600 });
   return { key, size: data.length, checksum };
@@ -71,17 +68,30 @@ export async function putObject(data: Buffer, key: string): Promise<StoredObject
 
 export async function getObject(key: string): Promise<Buffer> {
   const env = getEnv();
-  const base = resolveSafeBase(env.STORAGE_LOCAL_DIR);
-  const target = normalize(join(base, key));
-  if (!target.startsWith(base)) throw new Error("invalid_storage_key");
+  if (env.STORAGE_DRIVER === "s3") {
+    const res = await s3Request(env, "GET", key);
+    return Buffer.from(await res.arrayBuffer());
+  }
+  const target = resolveLocalPath(env.STORAGE_LOCAL_DIR, key);
   return readFile(target);
 }
 
 export async function objectExists(key: string): Promise<boolean> {
   const env = getEnv();
-  const base = resolveSafeBase(env.STORAGE_LOCAL_DIR);
-  const target = normalize(join(base, key));
-  if (!target.startsWith(base)) return false;
+  if (env.STORAGE_DRIVER === "s3") {
+    try {
+      const res = await s3Request(env, "HEAD", key);
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+  let target: string;
+  try {
+    target = resolveLocalPath(env.STORAGE_LOCAL_DIR, key);
+  } catch {
+    return false;
+  }
   try {
     await stat(target);
     return true;
@@ -92,16 +102,108 @@ export async function objectExists(key: string): Promise<boolean> {
 
 export async function deleteObject(key: string): Promise<void> {
   const env = getEnv();
-  const base = resolveSafeBase(env.STORAGE_LOCAL_DIR);
-  const target = normalize(join(base, key));
-  if (!target.startsWith(base)) throw new Error("invalid_storage_key");
+  if (env.STORAGE_DRIVER === "s3") {
+    try {
+      await s3Request(env, "DELETE", key);
+    } catch { /* already gone */ }
+    return;
+  }
+  const target = resolveLocalPath(env.STORAGE_LOCAL_DIR, key);
   try {
     await unlink(target);
   } catch { /* already gone */ }
 }
 
-function resolveSafeBase(dir: string): string {
-  return normalize(resolve(process.cwd(), dir));
+function resolveLocalPath(dir: string, key: string): string {
+  const base = resolve(process.cwd(), dir);
+  const target = normalize(join(base, key));
+  const prefix = base.endsWith(sep) ? base : base + sep;
+  if (target !== base && !target.startsWith(prefix)) throw new Error("invalid_storage_key");
+  return target;
+}
+
+// ---------------------------------------------------------------------------
+// S3-compatible object storage (AWS Signature Version 4, path-style)
+// ---------------------------------------------------------------------------
+
+interface S3Env {
+  S3_ENDPOINT?: string;
+  S3_REGION?: string;
+  S3_BUCKET?: string;
+  S3_ACCESS_KEY_ID?: string;
+  S3_SECRET_ACCESS_KEY?: string;
+}
+
+function sha256Hex(data: string | Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function hmac(key: Buffer | string, data: string): Buffer {
+  return createHmac("sha256", key).update(data).digest();
+}
+
+function s3Url(env: S3Env, key: string): URL {
+  const endpoint = (env.S3_ENDPOINT ?? "").replace(/\/+$/, "");
+  const encodedKey = key.split("/").map(encodeURIComponent).join("/");
+  return new URL(`${endpoint}/${encodeURIComponent(env.S3_BUCKET ?? "")}/${encodedKey}`);
+}
+
+async function s3Request(
+  env: S3Env,
+  method: "GET" | "PUT" | "DELETE" | "HEAD",
+  key: string,
+  body?: Buffer
+): Promise<Response> {
+  const url = s3Url(env, key);
+  const region = env.S3_REGION ?? "us-east-1";
+  const payloadHash = sha256Hex(body ?? "");
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+  const dateStamp = amzDate.slice(0, 8);
+  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+  const canonicalHeaders =
+    `host:${url.host}\n` +
+    `x-amz-content-sha256:${payloadHash}\n` +
+    `x-amz-date:${amzDate}\n`;
+  const canonicalRequest = [
+    method,
+    url.pathname,
+    url.searchParams.toString(),
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+  const scope = `${dateStamp}/${region}/s3/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    scope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+  const kDate = hmac(`AWS4${env.S3_SECRET_ACCESS_KEY ?? ""}`, dateStamp);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, "s3");
+  const kSigning = hmac(kService, "aws4_request");
+  const signature = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+  const authorization =
+    `AWS4-HMAC-SHA256 Credential=${env.S3_ACCESS_KEY_ID}/${scope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  const res = await fetch(url, {
+    method,
+    headers: {
+      authorization,
+      "x-amz-content-sha256": payloadHash,
+      "x-amz-date": amzDate,
+      ...(body ? { "content-type": "application/octet-stream" } : {}),
+    },
+    ...(body ? { body: new Uint8Array(body) } : {}),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok && !(method === "DELETE" && res.status === 404)) {
+    throw new Error(`s3_${method.toLowerCase()}_failed_${res.status}`);
+  }
+  return res;
 }
 
 /**

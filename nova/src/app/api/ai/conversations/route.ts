@@ -40,32 +40,48 @@ export const POST = withApi(
   async ({ auth, body }) => {
     const input = body!;
     let modelId: string | null = null;
-    if (input.providerKey) {
+    if (input.providerKey || input.modelKey) {
+      if (!input.providerKey) {
+        return NextResponse.json(
+          { error: { code: "bad_request", message: "providerKey is required when modelKey is provided" } },
+          { status: 400 }
+        );
+      }
       // Bind to a DB AIModel row matching the live catalog (provider/model keys).
       const catalog = publicModelCatalog();
       const entry = catalog.find(
         (m) => m.provider === input.providerKey && (!input.modelKey || m.modelKey === input.modelKey)
       );
-      if (entry) {
-        const provider = await prisma.aIProvider.upsert({
-          where: { key: entry.provider },
-          update: { enabled: true },
-          create: { key: entry.provider, displayName: entry.providerName },
-        });
-        const model = await prisma.aIModel.upsert({
-          where: { providerId_modelKey: { providerId: provider.id, modelKey: entry.modelKey } },
-          update: { enabled: true, displayName: entry.displayName, contextWindow: entry.contextWindow },
-          create: {
-            providerId: provider.id,
-            modelKey: entry.modelKey,
-            displayName: entry.displayName,
-            contextWindow: entry.contextWindow,
-            supportsTools: entry.supportsTools,
-            supportsVision: entry.supportsVision,
-          },
-        });
-        modelId = model.id;
+      if (!entry) {
+        return NextResponse.json(
+          { error: { code: "bad_request", message: "Unknown provider or model" } },
+          { status: 400 }
+        );
       }
+      const provider = await prisma.aIProvider.upsert({
+        where: { key: entry.provider },
+        update: { enabled: true, displayName: entry.providerName },
+        create: { key: entry.provider, displayName: entry.providerName },
+      });
+      const model = await prisma.aIModel.upsert({
+        where: { providerId_modelKey: { providerId: provider.id, modelKey: entry.modelKey } },
+        update: {
+          enabled: true,
+          displayName: entry.displayName,
+          contextWindow: entry.contextWindow,
+          supportsTools: entry.supportsTools,
+          supportsVision: entry.supportsVision,
+        },
+        create: {
+          providerId: provider.id,
+          modelKey: entry.modelKey,
+          displayName: entry.displayName,
+          contextWindow: entry.contextWindow,
+          supportsTools: entry.supportsTools,
+          supportsVision: entry.supportsVision,
+        },
+      });
+      modelId = model.id;
     }
     const conversation = await prisma.aIConversation.create({
       data: {

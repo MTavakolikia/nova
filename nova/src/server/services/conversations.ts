@@ -4,7 +4,7 @@ import { ApiError } from "@/server/security/api";
 import { audit } from "@/server/audit";
 import { getHub } from "@/server/realtime";
 import {
-  isAdmin, isBlockedBetween, type Membership, type ConversationType,
+  isAdmin, canManageMembers, isBlockedBetween, type Membership, type ConversationType,
 } from "@/server/policies/conversations";
 
 // ---------------------------------------------------------------------------
@@ -59,15 +59,32 @@ export function parseSettings(json: string): ConversationSettings {
 // ---------------------------------------------------------------------------
 
 export async function ensureSavedConversation(userId: string): Promise<string> {
-  const existing = await prisma.conversationMember.findFirst({
-    where: { userId, conversation: { type: "SAVED", deletedAt: null } },
-    select: { conversationId: true },
-  });
+  const findExisting = () =>
+    prisma.conversationMember.findFirst({
+      where: { userId, conversation: { type: "SAVED", deletedAt: null } },
+      select: { conversationId: true },
+    });
+  const existing = await findExisting();
   if (existing) return existing.conversationId;
-  const conv = await prisma.conversation.create({
-    data: { type: "SAVED", title: "Saved Messages", members: { create: { userId, role: "OWNER" } } },
-  });
-  return conv.id;
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const inside = await tx.conversationMember.findFirst({
+        where: { userId, conversation: { type: "SAVED", deletedAt: null } },
+        select: { conversationId: true },
+      });
+      if (inside) return inside.conversationId;
+      const conv = await tx.conversation.create({
+        data: { type: "SAVED", title: "Saved Messages", members: { create: { userId, role: "OWNER" } } },
+        select: { id: true },
+      });
+      return conv.id;
+    });
+  } catch {
+    // Concurrent first-use race: another request created the saved chat.
+    const again = await findExisting();
+    if (again) return again.conversationId;
+    throw new ApiError(500, "internal_error", "Could not create Saved Messages");
+  }
 }
 
 export async function createPrivateConversation(userId: string, peerUserId: string): Promise<string> {
@@ -126,18 +143,22 @@ export async function createGroupOrChannel(
     },
   });
   if (memberIds.length > 0) {
-    // Only add users that exist and are not deleted; block nothing else here —
-    // join links remain the primary growth path.
+    // Only add users that exist and are not deleted; dedupe to avoid unique
+    // constraint collisions from repeated ids in the same request.
+    const uniqueIds = [...new Set(memberIds)].filter((id) => id !== userId);
     const valid = await prisma.user.findMany({
-      where: { id: { in: memberIds }, deletedAt: null },
+      where: { id: { in: uniqueIds }, deletedAt: null },
       select: { id: true },
     });
-    await prisma.conversationMember.createMany({
-      data: valid
-        .filter((u) => u.id !== userId)
-        .map((u) => ({ conversationId: conv.id, userId: u.id, role: type === "CHANNEL" ? "SUBSCRIBER" : "MEMBER" })),
-      
-    });
+    if (valid.length > 0) {
+      await prisma.conversationMember.createMany({
+        data: valid.map((u) => ({
+          conversationId: conv.id,
+          userId: u.id,
+          role: type === "CHANNEL" ? "SUBSCRIBER" : "MEMBER",
+        })),
+      });
+    }
   }
   await audit(userId, "CONVERSATION_CREATED", { targetType: "conversation", targetId: conv.id, meta: { type } });
   notifyNewConversation(conv.id, userId);
@@ -147,11 +168,13 @@ export async function createGroupOrChannel(
 function notifyNewConversation(conversationId: string, actorId: string): void {
   const hub = getHub();
   if (!hub) return;
-  hub.publishToConversation(conversationId, {
-    type: "conversation:updated",
-    conversationId,
-    actorId,
-  });
+  void hub
+    .publishToMembers(conversationId, {
+      type: "conversation:updated",
+      conversationId,
+      actorId,
+    })
+    .catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -159,29 +182,52 @@ function notifyNewConversation(conversationId: string, actorId: string): void {
 // ---------------------------------------------------------------------------
 
 export async function addMembers(m: Membership, memberIds: string[]): Promise<number> {
-  const valid = await prisma.user.findMany({
-    where: { id: { in: memberIds }, deletedAt: null },
-    select: { id: true },
-  });
+  if (!canManageMembers(m)) {
+    throw new ApiError(403, "forbidden", "Administrator permission required");
+  }
+  const uniqueIds = [...new Set(memberIds)];
+  const valid = uniqueIds.length > 0
+    ? await prisma.user.findMany({
+        where: { id: { in: uniqueIds }, deletedAt: null },
+        select: { id: true },
+      })
+    : [];
   const role = m.conversation.type === "CHANNEL" ? "SUBSCRIBER" : "MEMBER";
-  const res = await prisma.conversationMember.createMany({
-    data: valid.map((u) => ({ conversationId: m.conversation.id, userId: u.id, role })),
-    
+  const existing = await prisma.conversationMember.findMany({
+    where: { conversationId: m.conversation.id, userId: { in: valid.map((u) => u.id) } },
+    select: { userId: true, leftAt: true },
   });
-  notifyNewConversation(m.conversation.id, m.id);
-  return res.count;
+  const existingMap = new Map(existing.map((e) => [e.userId, e]));
+  let added = 0;
+  for (const u of valid) {
+    const prior = existingMap.get(u.id);
+    if (prior && prior.leftAt === null) continue;
+    await prisma.conversationMember.upsert({
+      where: { conversationId_userId: { conversationId: m.conversation.id, userId: u.id } },
+      // A returning member starts at the base role again (never regains admin).
+      update: { leftAt: null, role },
+      create: { conversationId: m.conversation.id, userId: u.id, role },
+    });
+    added++;
+  }
+  if (added > 0) notifyNewConversation(m.conversation.id, m.id);
+  return added;
 }
 
-export async function removeMember(m: Membership, targetUserId: string, actorId: string): Promise<void> {
+export async function removeMember(m: Membership, targetUserId: string, _actorId: string): Promise<void> {
+  if (!canManageMembers(m)) {
+    throw new ApiError(403, "forbidden", "Administrator permission required");
+  }
   const target = await prisma.conversationMember.findFirst({
     where: { conversationId: m.conversation.id, userId: targetUserId, leftAt: null },
   });
   if (!target) throw new ApiError(404, "not_found", "Member not found");
   if (target.role === "OWNER") throw new ApiError(403, "forbidden", "The owner cannot be removed");
+  // Admins may not remove other admins — owner only.
+  if (target.role === "ADMIN" && m.role !== "OWNER") {
+    throw new ApiError(403, "forbidden", "Only the owner can remove administrators");
+  }
   await prisma.conversationMember.update({ where: { id: target.id }, data: { leftAt: new Date() } });
-  await audit(actorId, "MEMBER_REMOVED", {
-    targetType: "conversation", targetId: m.conversation.id, meta: { removedUserId: targetUserId },
-  });
 }
 
 export async function joinByInviteToken(token: string, userId: string): Promise<string> {
@@ -192,6 +238,11 @@ export async function joinByInviteToken(token: string, userId: string): Promise<
   if (!invite || invite.revokedAt || invite.conversation.deletedAt) {
     throw new ApiError(404, "not_found", "Invite not valid");
   }
+  const existing = await prisma.conversationMember.findUnique({
+    where: { conversationId_userId: { conversationId: invite.conversationId, userId } },
+    select: { leftAt: true },
+  });
+  if (existing && existing.leftAt === null) return invite.conversationId;
   if (invite.expiresAt && invite.expiresAt < new Date()) {
     throw new ApiError(410, "invite_expired", "Invite link expired");
   }
@@ -199,24 +250,50 @@ export async function joinByInviteToken(token: string, userId: string): Promise<
     throw new ApiError(410, "invite_exhausted", "Invite link usage limit reached");
   }
   const role = invite.conversation.type === "CHANNEL" ? "SUBSCRIBER" : "MEMBER";
+  const now = new Date();
+  // Atomically claim one use while re-validating revocation/expiry/limits so
+  // concurrent joins cannot exceed maxUses or redeem after revocation.
+  const claimed = await prisma.groupInvitation.updateMany({
+    where: {
+      id: invite.id,
+      revokedAt: null,
+      ...(invite.expiresAt ? { expiresAt: { gt: now } } : {}),
+      ...(invite.maxUses !== null ? { uses: { lt: invite.maxUses } } : {}),
+    },
+    data: { uses: { increment: 1 } },
+  });
+  if (claimed.count === 0) {
+    throw new ApiError(410, "invite_exhausted", "Invite link is no longer valid");
+  }
   await prisma.conversationMember.upsert({
     where: { conversationId_userId: { conversationId: invite.conversationId, userId } },
-    update: { leftAt: null },
+    update: { leftAt: null, role },
     create: { conversationId: invite.conversationId, userId, role },
-  });
-  await prisma.groupInvitation.update({
-    where: { id: invite.id },
-    data: { uses: { increment: 1 } },
   });
   return invite.conversationId;
 }
 
 export async function changeRole(m: Membership, targetUserId: string, role: "ADMIN" | "MEMBER" | "SUBSCRIBER"): Promise<void> {
+  if (!canManageMembers(m)) {
+    throw new ApiError(403, "forbidden", "Administrator permission required");
+  }
+  // Roles are conversation-type specific: channels have subscribers, groups
+  // have members.
+  if (m.conversation.type === "CHANNEL" && role === "MEMBER") {
+    throw new ApiError(400, "bad_request", "Channels use SUBSCRIBER or ADMIN roles");
+  }
+  if (m.conversation.type === "GROUP" && role === "SUBSCRIBER") {
+    throw new ApiError(400, "bad_request", "Groups use MEMBER or ADMIN roles");
+  }
   const target = await prisma.conversationMember.findFirst({
     where: { conversationId: m.conversation.id, userId: targetUserId, leftAt: null },
   });
   if (!target) throw new ApiError(404, "not_found", "Member not found");
   if (target.role === "OWNER") throw new ApiError(403, "forbidden", "Cannot change the owner's role");
+  // Only the owner may grant ADMIN or modify an existing admin's role.
+  if (m.role !== "OWNER" && (role === "ADMIN" || target.role === "ADMIN")) {
+    throw new ApiError(403, "forbidden", "Only the owner can manage administrators");
+  }
   await prisma.conversationMember.update({ where: { id: target.id }, data: { role } });
 }
 

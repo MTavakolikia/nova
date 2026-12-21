@@ -6,6 +6,7 @@ import { consumeVerificationToken } from "@/server/auth/email";
 import { hashPassword, passwordStrengthIssues } from "@/server/auth/password";
 import { revokeAllSessions } from "@/server/auth/session";
 import { audit } from "@/server/audit";
+import { getHub } from "@/server/realtime";
 
 const schema = z.object({
   token: z.string().min(10).max(200),
@@ -30,8 +31,9 @@ export const POST = withApi(
       where: { id: user.id },
       data: { passwordHash: await hashPassword(body!.password) },
     });
-    // Password change invalidates every existing session.
+    // Password change invalidates every existing session and socket.
     await revokeAllSessions(user.id);
+    getHub()?.closeUserSockets(user.id);
     await audit(user.id, "PASSWORD_RESET_COMPLETED", { ip });
     return NextResponse.json({ ok: true });
   },

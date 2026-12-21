@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/server/db";
 import { ApiError } from "@/server/security/api";
-import { availableProviders, getAdapter } from "./registry";
+import { availableProviders } from "./registry";
 import { enforceDailyQuota, recordUsage } from "./usage";
 import { requireMembership } from "@/server/policies/conversations";
 import type { ChatMessageInput } from "./types";
@@ -38,22 +38,45 @@ const PROMPTS: Record<string, (ctx: { text: string; targetLanguage?: string; ton
 
 export async function runAIAction(userId: string, input: z.infer<typeof actionSchema>): Promise<{ result: string; provider: string; model: string }> {
   await enforceDailyQuota(userId);
+  const settings = await prisma.userAISettings.upsert({
+    where: { userId },
+    update: {},
+    create: { userId },
+  });
+  if (!settings.providerConsent) {
+    throw new ApiError(
+      403,
+      "ai_consent_required",
+      "Enable AI data-processing consent in Settings before using AI features"
+    );
+  }
 
   let text = input.text ?? "";
   if (input.messageId) {
     const msg = await prisma.message.findUnique({
       where: { id: input.messageId },
-      select: { content: true, conversationId: true, deletedAt: true },
+      select: { content: true, conversationId: true, deletedAt: true, senderId: true, scheduledFor: true, publishedAt: true },
     });
     if (!msg || msg.deletedAt) throw new ApiError(404, "not_found", "Message not found");
     await requireMembership(msg.conversationId, userId);
+    if (msg.scheduledFor && !msg.publishedAt && msg.senderId !== userId) {
+      throw new ApiError(404, "not_found", "Message not found");
+    }
     text = msg.content;
   }
   if (input.action === "summary_conversation") {
     if (!input.conversationId) throw new ApiError(400, "bad_request", "conversationId required");
     await requireMembership(input.conversationId, userId);
     const rows = await prisma.message.findMany({
-      where: { conversationId: input.conversationId, deletedAt: null },
+      where: {
+        conversationId: input.conversationId,
+        deletedAt: null,
+        OR: [
+          { scheduledFor: null },
+          { publishedAt: { not: null } },
+          { senderId: userId },
+        ],
+      },
       orderBy: { seq: "desc" },
       take: 60,
       include: { sender: { select: { displayName: true } } },
@@ -63,9 +86,15 @@ export async function runAIAction(userId: string, input: z.infer<typeof actionSc
   if (!text.trim()) throw new ApiError(400, "bad_request", "No content provided for this action");
 
   const providers = availableProviders();
-  const providerKey = input.providerKey && providers.some((p) => p.key === input.providerKey) ? input.providerKey : "zai";
-  const adapter = getAdapter(providerKey, input.modelKey ?? "") ?? providers.find((p) => p.key === providerKey)!;
-  const model = adapter.models[0]!;
+  const provider = input.providerKey
+    ? providers.find((p) => p.key === input.providerKey)
+    : providers.find((p) => p.key === "zai") ?? providers[0];
+  if (!provider) throw new ApiError(400, "bad_request", "Unknown or unavailable AI provider");
+  const model = input.modelKey
+    ? provider.models.find((m) => m.modelKey === input.modelKey)
+    : provider.models[0];
+  if (!model) throw new ApiError(400, "bad_request", "Unknown model for the selected provider");
+  const providerKey = provider.key;
 
   const promptBuilder = PROMPTS[input.action]!;
   const messages: ChatMessageInput[] = [
@@ -78,9 +107,9 @@ export async function runAIAction(userId: string, input: z.infer<typeof actionSc
   ];
 
   let result = "";
-  for await (const ev of adapter.chat({ model: model.modelKey, messages, maxTokens: 2000 })) {
+  for await (const ev of provider.chat({ model: model.modelKey, messages, maxTokens: 2000 })) {
     if (ev.type === "text-delta") result += ev.text;
-    if (ev.type === "error") throw new ApiError(502, "ai_provider_error", ev.message);
+    if (ev.type === "error") throw new ApiError(502, "ai_provider_error", "AI provider request failed");
   }
   await recordUsage({
     userId,

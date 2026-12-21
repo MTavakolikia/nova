@@ -49,6 +49,10 @@ const server = createServer((req, res) => {
     res.end("Payload too large");
     return;
   }
+  // Stamp the real peer address on an internal header (overwriting anything a
+  // client sent) so IP-keyed rate limits cannot be spoofed when the app is
+  // exposed directly without a trusted reverse proxy.
+  req.headers["x-nova-remote-ip"] = req.socket.remoteAddress ?? "local";
   handle(req, res, parse(req.url ?? "/", true));
 });
 
@@ -70,3 +74,42 @@ attachHub();
 server.listen(port, hostname, () => {
   log.info({ msg: `nova server ready`, http: `http://${hostname}:${port}`, ws: `ws://${hostname}:${port}/ws`, dev: isDev });
 });
+
+// ---- In-process scheduler ---------------------------------------------------
+// Runs the background-job tick (scheduled messages, reminders, expired token
+// cleanup, AI retention) when CRON_SECRET is configured. Disable with
+// ENABLE_INTERNAL_SCHEDULER=false to rely solely on an external scheduler.
+const cronSecret = process.env.CRON_SECRET ?? "";
+const schedulerEnabled =
+  cronSecret.length >= 16 &&
+  !/change[_-]?me/i.test(cronSecret) &&
+  process.env.ENABLE_INTERNAL_SCHEDULER !== "false";
+if (schedulerEnabled) {
+  const rawInterval = Number(process.env.SCHEDULER_INTERVAL_MS || 60_000);
+  const interval = Number.isFinite(rawInterval)
+    ? Math.min(3_600_000, Math.max(10_000, Math.floor(rawInterval)))
+    : 60_000;
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/jobs/tick`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${cronSecret}` },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) {
+        log.warn({ msg: "scheduler_tick_failed", status: res.status });
+      }
+    } catch (err) {
+      log.warn({ msg: "scheduler_tick_error", err: String(err?.message ?? err) });
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(tick, interval);
+  timer.unref?.();
+  setTimeout(tick, Math.min(interval, 5_000)).unref?.();
+  log.info({ msg: "internal_scheduler_enabled", intervalMs: interval });
+}
