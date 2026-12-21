@@ -1,0 +1,623 @@
+// Nova Messenger — database schema
+//
+// NOTE ON DATABASE ENGINE:
+// The sandbox execution environment has no PostgreSQL server or root access, so
+// this schema targets SQLite (file-based) via Prisma for local development and
+// the demo deployment. The schema is written with PostgreSQL-portable types and
+// avoids SQLite-only constructs. docs/deployment.md documents the exact steps
+// for switching `provider` to "postgresql" in production (the recommended
+// production engine), including index/relation verification.
+//
+// JSON-typed columns are stored as String (SQLite has no native JSON type);
+// repository helpers always serialize/deserialize them through zod-validated
+// boundaries. On PostgreSQL these columns should be migrated to `Json`.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Users, auth, sessions, devices
+// ---------------------------------------------------------------------------
+
+model User {
+  id            String     @id @default(cuid())
+  email         String     @unique
+  emailVerified DateTime?
+  passwordHash  String?
+  username      String     @unique
+  displayName   String
+  bio           String     @default("")
+  avatarFileId  String?
+  statusText    String     @default("")
+  isBot         Boolean    @default(false)
+  /// JSON: PrivacySettings — lastSeen, profilePhoto, onlineStatus, readReceipts visibility
+  privacyJson   String     @default("{}")
+  /// JSON: NotificationSettings
+  notifJson     String     @default("{}")
+  /// JSON: AppPreferences — theme, locale, aiConsent
+  prefsJson     String     @default("{}")
+  deletedAt     DateTime?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  sessions         Session[]
+  devices          Device[]
+  twoFactor        TwoFactorSecret?
+  memberships      ConversationMember[]
+  messages         Message[]
+  reactions        MessageReaction[]
+  readReceipts     MessageReadReceipt[]
+  deliveryReceipts MessageDeliveryReceipt[]
+  drafts           MessageDraft[]
+  files            FileAsset[]
+  contactsOwned    Contact[]               @relation("ContactOwner")
+  contactsOf       Contact[]               @relation("ContactTarget")
+  blockedBy        BlockedUser[]           @relation("Blocker")
+  blockedUsers     BlockedUser[]           @relation("Blocked")
+  notifications    Notification[]
+  pushSubs         PushSubscription[]
+  aiConversations  AIConversation[]
+
+  aiUsage          AIUsage[]
+  aiSettings       UserAISettings?
+  auditLogs        AuditLog[]
+  reportsMade      Report[]
+  folders          ChatFolder[]
+  invitesCreated   GroupInvitation[]
+  aiExecutions     AIExecution[]
+
+  @@index([username])
+  @@index([email])
+}
+
+model Session {
+  id           String    @id @default(cuid())
+  userId       String
+  /// SHA-256 hash of the opaque session token; the raw token never touches the DB
+  tokenHash    String    @unique
+  deviceName   String    @default("Unknown device")
+  userAgent    String    @default("")
+  ip           String    @default("")
+  mfaSatisfied Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  lastActiveAt DateTime  @default(now())
+  expiresAt    DateTime
+  revokedAt    DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Device {
+  id           String   @id @default(cuid())
+  userId       String
+  name         String
+  kind         String   @default("web") // web | desktop | mobile | server
+  lastActiveAt DateTime @default(now())
+  createdAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  id         String    @id @default(cuid())
+  identifier String // email
+  tokenHash  String    @unique
+  type       String // EMAIL_VERIFY | PASSWORD_RESET
+  expiresAt  DateTime
+  usedAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([identifier, type])
+  @@index([expiresAt])
+}
+
+model TwoFactorSecret {
+  id            String   @id @default(cuid())
+  userId        String   @unique
+  /// TOTP secret encrypted at rest with SERVER_ENCRYPTION_KEY (AES-256-GCM)
+  encryptedData String
+  enabled       Boolean  @default(false)
+  /// JSON: array of bcrypt-hashed recovery codes
+  recoveryJson  String   @default("[]")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ---------------------------------------------------------------------------
+// Conversations, members, messages
+// ---------------------------------------------------------------------------
+
+model Conversation {
+  id           String    @id @default(cuid())
+  type         String // PRIVATE | GROUP | CHANNEL | SAVED
+  title        String?
+  description  String    @default("")
+  avatarFileId String?
+  createdById  String?
+  /// JSON: GroupSettings — slowModeSeconds, publicJoin, whoCanPost, discussionOf
+  settingsJson String    @default("{}")
+  lastMessageAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  members       ConversationMember[]
+  messages      Message[]
+  drafts        MessageDraft[]
+  invitations   GroupInvitation[]
+
+  @@index([type])
+  @@index([lastMessageAt])
+}
+
+model ConversationMember {
+  id               String    @id @default(cuid())
+  conversationId   String
+  userId           String
+  role             String    @default("MEMBER") // OWNER | ADMIN | MEMBER | SUBSCRIBER
+  muted            Boolean   @default(false)
+  archived         Boolean   @default(false)
+  pinned           Boolean   @default(false)
+  folderId         String?
+  lastReadSeq      Int       @default(0)
+  /// JSON: per-conversation notification prefs
+  notifJson        String    @default("{}")
+  joinedAt         DateTime  @default(now())
+  leftAt           DateTime?
+
+  conversation Conversation   @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  folder       ChatFolder?    @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+  @@index([conversationId])
+}
+
+model Message {
+  id            String    @id @default(cuid())
+  conversationId String
+  senderId      String?
+  /// Global monotonic-ish ordering per table; conversation ordering uses (conversationId, seq)
+  seq           Int       @unique
+  type          String    @default("TEXT") // TEXT | IMAGE | VIDEO | VOICE | AUDIO | DOCUMENT | SYSTEM | POLL | CONTACT | LOCATION | CODE
+  content       String    @default("")
+  /// JSON: message entities (bold/italic/code/link spans) — safe rendering data
+  entitiesJson  String    @default("[]")
+  replyToId     String?
+  forwardFromId String?
+  /// JSON: poll/contact/location payloads
+  payloadJson   String?
+  pinnedAt     DateTime?
+  viewCount     Int       @default(0)
+  scheduledFor  DateTime?
+  publishedAt   DateTime?
+  createdAt     DateTime  @default(now())
+  editedAt      DateTime?
+  deletedAt     DateTime?
+  deletedForAll Boolean   @default(false)
+
+  conversation Conversation           @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User?                  @relation(fields: [senderId], references: [id], onDelete: SetNull)
+  replyTo      Message?               @relation("ReplyTarget", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies      Message[]              @relation("ReplyTarget")
+  forwardFrom  Message?               @relation("ForwardSource", fields: [forwardFromId], references: [id], onDelete: SetNull)
+  forwards     Message[]              @relation("ForwardSource")
+  attachments  MessageAttachment[]
+  reactions    MessageReaction[]
+  readReceipts MessageReadReceipt[]
+  deliveredReceipts MessageDeliveryReceipt[]
+  edits        MessageEdit[]
+
+  @@index([conversationId, seq])
+  @@index([senderId])
+  @@index([createdAt])
+  @@index([scheduledFor])
+}
+
+model MessageAttachment {
+  id        String   @id @default(cuid())
+  messageId String
+  fileId    String
+  kind      String // IMAGE | VIDEO | VOICE | AUDIO | DOCUMENT
+  name      String
+  size      Int
+  mimeType  String
+  width     Int?
+  height    Int?
+  duration  Float?
+
+  message Message    @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  file    FileAsset  @relation(fields: [fileId], references: [id], onDelete: Restrict)
+
+  @@index([messageId])
+  @@index([fileId])
+}
+
+model MessageReaction {
+  id        String   @id @default(cuid())
+  messageId String
+  userId    String
+  emoji     String
+  createdAt DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId, emoji])
+  @@index([messageId])
+}
+
+model MessageReadReceipt {
+  messageId String
+  userId    String
+  readAt    DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@index([messageId])
+}
+
+model MessageDeliveryReceipt {
+  messageId   String
+  userId      String
+  deliveredAt DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@index([messageId])
+}
+
+model MessageEdit {
+  id         String   @id @default(cuid())
+  messageId  String
+  editorId   String
+  prevContent String
+  newContent String
+  editedAt   DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([messageId])
+}
+
+model MessageDraft {
+  userId         String
+  conversationId String
+  content        String  @default("")
+  updatedAt      DateTime @updatedAt
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@id([userId, conversationId])
+}
+
+model GroupInvitation {
+  id            String    @id @default(cuid())
+  conversationId String
+  token         String    @unique @default(cuid())
+  createdById   String
+  expiresAt     DateTime?
+  maxUses       Int?
+  uses          Int       @default(0)
+  revokedAt     DateTime?
+  createdAt     DateTime  @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  createdBy    User         @relation(fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([conversationId])
+}
+
+// ---------------------------------------------------------------------------
+// Contacts, folders, notifications
+// ---------------------------------------------------------------------------
+
+model Contact {
+  id        String   @id @default(cuid())
+  ownerId   String
+  contactId String
+  alias     String?
+  createdAt DateTime @default(now())
+
+  owner   User @relation("ContactOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  contact User @relation("ContactTarget", fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@unique([ownerId, contactId])
+}
+
+model BlockedUser {
+  id         String   @id @default(cuid())
+  blockerId  String
+  blockedId  String
+  reason     String?
+  createdAt  DateTime @default(now())
+
+  blocker User @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@unique([blockerId, blockedId])
+}
+
+model ChatFolder {
+  id       String @id @default(cuid())
+  userId   String
+  name     String
+  emoji    String @default("📁")
+  orderIdx Int    @default(0)
+
+  user      User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  members   ConversationMember[]
+
+  @@index([userId])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String // MESSAGE | MENTION | SECURITY | AI | SYSTEM
+  title     String
+  body      String    @default("")
+  /// JSON: navigation payload
+  dataJson  String    @default("{}")
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  endpoint  String   @unique
+  keysJson  String   @default("{}")
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Files / storage
+// ---------------------------------------------------------------------------
+
+model FileAsset {
+  id         String   @id @default(cuid())
+  ownerId    String?
+  storageKey String   @unique // unpredictable object name, e.g. 2026/12/<uuid>.<ext>
+  name       String
+  mimeType   String
+  size       Int
+  checksum   String   @default("") // sha-256
+  width      Int?
+  height     Int?
+  duration   Float?
+  /// PENDING | CLEAN | FLAGGED — malware scan pipeline status
+  scanStatus String   @default("PENDING")
+  createdAt  DateTime @default(now())
+  deletedAt  DateTime?
+
+  owner       User?               @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  attachments MessageAttachment[]
+
+  @@index([ownerId])
+  @@index([scanStatus])
+}
+
+// ---------------------------------------------------------------------------
+// AI platform
+// ---------------------------------------------------------------------------
+
+model AIProvider {
+  id          String  @id @default(cuid())
+  key         String  @unique // zai | openai | anthropic | gemini | openrouter | custom
+  displayName String
+  enabled     Boolean @default(true)
+  models      AIModel[]
+}
+
+model AIModel {
+  id            String  @id @default(cuid())
+  providerId    String
+  modelKey      String // provider-specific model identifier
+  displayName   String
+  contextWindow Int     @default(128000)
+  supportsTools Boolean @default(false)
+  supportsVision Boolean @default(false)
+  enabled       Boolean @default(true)
+
+  provider AIProvider     @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  conversations AIConversation[]
+
+  @@unique([providerId, modelKey])
+}
+
+model AIConversation {
+  id           String   @id @default(cuid())
+  userId       String
+  title        String   @default("New conversation")
+  modelId      String?
+  systemPrompt String?
+  /// JSON: context window settings
+  settingsJson String   @default("{}")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  deletedAt    DateTime?
+
+  user     User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  model    AIModel?   @relation(fields: [modelId], references: [id], onDelete: SetNull)
+  messages AIMessage[]
+  executions AIExecution[]
+
+  @@index([userId])
+}
+
+model AIMessage {
+  id             String   @id @default(cuid())
+  conversationId String
+  role           String // user | assistant | system | tool
+  content        String   @default("")
+  model          String?
+  /// JSON: tool call requests/results
+  toolJson       String?
+  tokensIn       Int      @default(0)
+  tokensOut      Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  conversation AIConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+}
+
+model AIUsage {
+  id           String   @id @default(cuid())
+  userId       String
+  provider     String
+  model        String
+  purpose      String   @default("chat") // chat | tool | summarize | translate | ...
+  tokensIn     Int      @default(0)
+  tokensOut    Int      @default(0)
+  costEstimate Float    @default(0)
+  createdAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model AIExecution {
+  id              String   @id @default(cuid())
+  userId          String
+  conversationId  String?
+  toolName        String
+  /// JSON: zod-validated arguments
+  argsJson        String   @default("{}")
+  status          String   @default("RUNNING") // RUNNING | SUCCEEDED | FAILED | DENIED | TIMEOUT
+  resultJson      String?
+  error           String?
+  durationMs      Int      @default(0)
+  createdAt       DateTime @default(now())
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation  AIConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+}
+
+model UserAISettings {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  defaultModelId  String?
+  dailyTokenLimit Int      @default(100000)
+  /// Explicit consent required before any private conversation content is sent
+  /// to an external AI provider. See docs/security.md § AI processing.
+  providerConsent Boolean  @default(false)
+  retentionDays   Int      @default(30)
+  allowTools      Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ---------------------------------------------------------------------------
+// Moderation, audit, billing-ready
+// ---------------------------------------------------------------------------
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String // LOGIN, LOGIN_FAILED, SESSION_REVOKED, AI_TOOL_EXEC, FILE_UPLOAD, ...
+  targetType String?
+  targetId  String?
+  ip        String   @default("")
+  userAgent String   @default("")
+  /// JSON: non-sensitive metadata (never credentials or message content)
+  metaJson  String   @default("{}")
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+}
+
+model Report {
+  id         String   @id @default(cuid())
+  reporterId String
+  targetType String // USER | MESSAGE | CONVERSATION
+  targetId   String
+  reason     String
+  createdAt  DateTime @default(now())
+
+  reporter User @relation(fields: [reporterId], references: [id], onDelete: Cascade)
+
+  @@index([targetType, targetId])
+}
+
+// ---------------------------------------------------------------------------
+// Reserved for the E2EE subsystem (NOT ACTIVE — see docs/security.md § E2EE).
+// These tables exist so the future subsystem does not require a destructive
+// migration, but no code path writes or reads them today. The application does
+// NOT claim end-to-end encryption.
+// ---------------------------------------------------------------------------
+
+model EncryptionIdentity {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  /// Public identity key only. Private keys are never stored server-side.
+  publicKey      String
+  createdProtocol String  @default("reserved")
+  createdAt      DateTime @default(now())
+}
+
+model DeviceKey {
+  id           String   @id @default(cuid())
+  deviceId     String
+  userId       String
+  publicKey    String
+  keyType      String
+  verified     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Subscription (billing-ready architecture, Stripe/other PSP adapter is a
+// documented integration boundary — see docs/deployment.md)
+// ---------------------------------------------------------------------------
+
+model Subscription {
+  id        String    @id @default(cuid())
+  userId    String
+  plan      String    @default("free") // free | plus | business
+  status    String    @default("active") // active | past_due | canceled
+  /// JSON: plan limits snapshot (token quotas, upload limits)
+  limitsJson String   @default("{}")
+  renewsAt  DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([userId])
+}
