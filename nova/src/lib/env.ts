@@ -1,25 +1,103 @@
 import { z } from "zod";
 
 /**
- * Environment validation. The server fails fast on invalid configuration
- * instead of starting in a partially-secured state.
+ * Environment validation. The server fails fast on invalid or insecure
+ * configuration instead of starting in a partially-secured state.
  */
-const envSchema = z.object({
-  NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
-  APP_URL: z.string().url().default("http://localhost:3000"),
-  DATABASE_URL: z.string().min(1),
-  SERVER_ENCRYPTION_KEY: z.string().min(32, "SERVER_ENCRYPTION_KEY must be at least 32 chars (openssl rand -hex 32)"),
-  STORAGE_DRIVER: z.enum(["local", "s3"]).default("local"),
-  STORAGE_LOCAL_DIR: z.string().default("./data/uploads"),
-  REDIS_URL: z.string().optional().or(z.literal("")),
-  WS_MAX_CONNECTIONS_PER_USER: z.coerce.number().int().min(1).max(20).default(5),
-  MALWARE_SCAN_URL: z.string().optional().or(z.literal("")),
-  OPENAI_API_KEY: z.string().optional().or(z.literal("")),
-  OPENAI_BASE_URL: z.string().optional().or(z.literal("")),
-  ANTHROPIC_API_KEY: z.string().optional().or(z.literal("")),
-  GEMINI_API_KEY: z.string().optional().or(z.literal("")),
-  OPENROUTER_API_KEY: z.string().optional().or(z.literal("")),
-});
+const emptyToUndefined = (v: unknown) => (v === "" ? undefined : v);
+
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
+    APP_URL: z.string().url().default("http://localhost:3000"),
+    DATABASE_URL: z.string().min(1),
+    SERVER_ENCRYPTION_KEY: z.string().min(32, "SERVER_ENCRYPTION_KEY must be at least 32 chars (openssl rand -hex 32)"),
+
+    // Proxy / origin handling
+    TRUST_PROXY: z.string().optional().or(z.literal("")),
+    TRUSTED_ORIGINS: z.string().optional().or(z.literal("")),
+
+    // Scheduler
+    CRON_SECRET: z.string().optional().or(z.literal("")),
+    ENABLE_INTERNAL_SCHEDULER: z.string().optional().or(z.literal("")),
+    SCHEDULER_INTERVAL_MS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(10000).max(3600000).default(60000)),
+
+    // Storage
+    STORAGE_DRIVER: z.enum(["local", "s3"]).default("local"),
+    STORAGE_LOCAL_DIR: z.string().default("./data/uploads"),
+    S3_ENDPOINT: z.string().optional().or(z.literal("")),
+    S3_REGION: z.string().optional().or(z.literal("")),
+    S3_BUCKET: z.string().optional().or(z.literal("")),
+    S3_ACCESS_KEY_ID: z.string().optional().or(z.literal("")),
+    S3_SECRET_ACCESS_KEY: z.string().optional().or(z.literal("")),
+
+    REDIS_URL: z.string().optional().or(z.literal("")),
+    WS_MAX_CONNECTIONS_PER_USER: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(1).max(20).default(5)
+    ),
+    MALWARE_SCAN_URL: z.string().optional().or(z.literal("")),
+
+    // Email / SMTP
+    SMTP_HOST: z.string().optional().or(z.literal("")),
+    SMTP_PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(65535).default(587)),
+    SMTP_USER: z.string().optional().or(z.literal("")),
+    SMTP_PASSWORD: z.string().optional().or(z.literal("")),
+    EMAIL_FROM: z.string().default("Nova <no-reply@nova.local>"),
+
+    // AI providers
+    OPENAI_API_KEY: z.string().optional().or(z.literal("")),
+    OPENAI_BASE_URL: z.string().optional().or(z.literal("")),
+    OPENAI_MODEL: z.string().optional().or(z.literal("")),
+    ANTHROPIC_API_KEY: z.string().optional().or(z.literal("")),
+    GEMINI_API_KEY: z.string().optional().or(z.literal("")),
+    OPENROUTER_API_KEY: z.string().optional().or(z.literal("")),
+
+    // Web push
+    VAPID_PUBLIC_KEY: z.string().optional().or(z.literal("")),
+    VAPID_PRIVATE_KEY: z.string().optional().or(z.literal("")),
+  })
+  .superRefine((env, ctx) => {
+    if (env.NODE_ENV !== "production") return;
+
+    const weakKey =
+      /(change[_-]?me|example|test[_-]?encryption|ci[_-]?only|placeholder)/i.test(env.SERVER_ENCRYPTION_KEY) ||
+      env.SERVER_ENCRYPTION_KEY.length < 32;
+    if (weakKey) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["SERVER_ENCRYPTION_KEY"],
+        message: "SERVER_ENCRYPTION_KEY must be a strong 32+ byte secret in production (openssl rand -hex 32)",
+      });
+    }
+
+    if (!env.CRON_SECRET || env.CRON_SECRET.length < 16 || /change[_-]?me/i.test(env.CRON_SECRET)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["CRON_SECRET"],
+        message: "CRON_SECRET must be set to a strong secret (16+ chars) in production",
+      });
+    }
+
+    if (env.STORAGE_DRIVER === "s3") {
+      const required = [
+        "S3_ENDPOINT",
+        "S3_REGION",
+        "S3_BUCKET",
+        "S3_ACCESS_KEY_ID",
+        "S3_SECRET_ACCESS_KEY",
+      ] as const;
+      for (const key of required) {
+        if (!env[key]) {
+          ctx.addIssue({
+            code: "custom",
+            path: [key],
+            message: `${key} is required when STORAGE_DRIVER=s3`,
+          });
+        }
+      }
+    }
+  });
 
 export type Env = z.infer<typeof envSchema>;
 
