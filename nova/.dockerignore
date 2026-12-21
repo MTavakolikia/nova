@@ -1,0 +1,20 @@
+# Dependencies and build artifacts are rebuilt inside the image
+node_modules
+.next
+tsconfig.tsbuildinfo
+
+# Local secrets and runtime data never enter the image
+.env
+.env.*
+!.env.example
+data
+*.db
+*.sqlite
+
+# Local tooling / VCS noise
+.git
+.gitignore
+.github
+tests
+coverage
+download

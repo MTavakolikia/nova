@@ -63,10 +63,10 @@ Business logic never lives in components. Route handlers are thin: `withApi` doe
 
 ## 4. Background jobs
 
-Next route handlers cannot own long-lived timers across restarts, so `server.js` (or an external scheduler) periodically POSTs `/api/jobs/tick` with a bearer secret. The tick:
-1. publishes due scheduled messages,
-2. delivers due AI-created reminders to the notification feed,
-3. expires stale verification tokens.
+Next route handlers cannot own long-lived timers across restarts, so `server.js` periodically POSTs `/api/jobs/tick` with `Authorization: Bearer $CRON_SECRET` every `SCHEDULER_INTERVAL_MS` (default 60 s) when `CRON_SECRET` is configured and `ENABLE_INTERNAL_SCHEDULER` is not `"false"`. An external scheduler can call the same endpoint instead. The tick:
+1. publishes due scheduled messages (atomic claim so concurrent ticks cannot double-publish),
+2. delivers due AI-created reminders to the notification feed and clears their `reminderAt`,
+3. expires stale verification tokens and purges expired AI conversations/messages per user retention settings.
 
 ## 5. AI orchestration
 

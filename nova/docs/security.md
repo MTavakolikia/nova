@@ -67,7 +67,7 @@ Browser (untrusted) ──HTTPS/WSS──▶ Edge/reverse proxy ──▶ Nova N
 
 - **Scoped context:** only the AI conversation's own history goes to the provider. No messenger content is implicitly included.
 - **Tool pipeline:** zod validation → membership re-check → execution → audit (`AIExecution`) → bounded retries. Tools return data the user already has access to; `draft_message` never sends.
-- **Consent:** `UserAISettings.allowTools` gates tool use; the UI displays the provider-data notice ("AI features send message content to the selected provider") in the assistant panel and AI settings.
+- **Consent:** `UserAISettings.providerConsent` must be enabled before chat or quick actions send content to a provider (returns 403 `ai_consent_required`); `UserAISettings.allowTools` separately gates tool use. Both are toggled in Settings → AI, alongside the provider-data notice ("AI features send message content to the selected provider").
 - **Rate limits & quotas:** per-user AI request limits and daily token quotas; usage is itemized in `AIUsage`.
 - **Error hygiene:** provider errors are scrubbed (API keys replaced with `[redacted]`) before any message reaches a client.
 
@@ -79,11 +79,11 @@ Explicitly never logged: passwords, session tokens, cookies, API keys, private m
 
 ## 7. Production hardening checklist
 
-- [ ] Configure real SMTP and switch the email transport (`docs/deployment.md`).
-- [ ] Move to PostgreSQL with least-privilege credentials and TLS.
-- [ ] Configure Redis for rate limits, pub/sub fan-out, and job state (multi-instance requirement).
+- [x] Configure real SMTP (`SMTP_HOST` …) — nodemailer transport shipped (`docs/deployment.md`).
+- [ ] Move to PostgreSQL with least-privilege credentials and TLS (schema migration path documented).
+- [ ] Configure Redis adapters for rate limits, pub/sub fan-out, and job coordination (multi-instance requirement; not wired yet).
 - [ ] Configure an external malware scanner (`MALWARE_SCAN_URL`).
-- [ ] Run behind a TLS-terminating proxy (nginx sample provided) with `Secure` cookies active (automatic in production NODE_ENV).
-- [ ] Set `CRON_SECRET` and point a scheduler at `/api/jobs/tick`.
+- [ ] Run behind a TLS-terminating proxy (nginx sample provided) with `Secure` cookies active (automatic in production NODE_ENV) and `TRUST_PROXY=true` only when the proxy overwrites forwarding headers.
+- [ ] Set `CRON_SECRET` (required in production); the internal scheduler in `server.js` ticks jobs every minute unless `ENABLE_INTERNAL_SCHEDULER=false`.
 - [ ] Enable dependency scanning (`npm audit`, Dependabot) — wired in CI.
 - [ ] Configure encrypted backups and test restores (`docs/deployment.md`).

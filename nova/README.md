@@ -76,9 +76,9 @@ All variables are documented with examples in [`.env.example`](.env.example). Hi
 
 - **Required:** `DATABASE_URL`, `SERVER_ENCRYPTION_KEY` (32+ bytes)
 - **AI providers (optional):** the built-in managed provider needs no key; set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` to enable more. Keys are server-side only and never reach the browser bundle or logs.
-- **Storage (optional):** `STORAGE_DRIVER=local` (default) or `s3` (adapter boundary documented in `docs/deployment.md`)
-- **Email (optional):** without SMTP the dev transport prints verification/reset links to the server log — development only
-- **Cron:** set `CRON_SECRET` so the background-job endpoint (`POST /api/jobs/tick`) can be called by a scheduler
+- **Storage (optional):** `STORAGE_DRIVER=local` (default) or `s3` (S3-compatible driver with SigV4 signing; see `docs/deployment.md`)
+- **Email (optional locally):** real SMTP via nodemailer when `SMTP_HOST` is set; without it the dev transport prints verification/reset links to the server log — development only (production refuses fake delivery)
+- **Cron:** set `CRON_SECRET` (16+ chars, required in production) so the background-job endpoint (`POST /api/jobs/tick`) can be called; `server.js` runs it in-process every minute unless `ENABLE_INTERNAL_SCHEDULER=false`
 
 ## Documentation
 
@@ -103,4 +103,4 @@ The security suite covers IDOR/BOLA, unauthorized conversation access, cross-use
 
 ## Deployment
 
-Docker and Docker Compose files are provided (`Dockerfile`, `docker-compose.yml`) together with an nginx reverse-proxy configuration (`infrastructure/nginx/`) and a GitHub Actions CI pipeline (`.github/workflows/ci.yml`). Full instructions — including the PostgreSQL migration path for production — are in [docs/deployment.md](docs/deployment.md).
+Docker and Docker Compose files are provided (`Dockerfile`, `docker-compose.yml`) together with an nginx reverse-proxy configuration (`infrastructure/nginx/`) and a GitHub Actions CI pipeline (`.github/workflows/ci.yml`). The Compose stack runs the app (SQLite on a persistent volume, migrations applied on start) behind nginx with optional SMTP/S3 via `.env`. Full instructions — including the PostgreSQL migration path for production — are in [docs/deployment.md](docs/deployment.md).

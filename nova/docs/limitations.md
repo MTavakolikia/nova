@@ -8,9 +8,9 @@ Stated honestly, as required by the project's own engineering rules. Everything 
 
 2. **Voice & video calls — NOT implemented.** The nav includes a Calls section that reports "Voice and video calls are not enabled in this deployment." No WebRTC, STUN/TURN, or media infrastructure exists. No simulated call UI is presented as functional.
 
-3. **SMTP — boundary only.** Without `SMTP_HOST`, verification/reset links print to the dev server log. If `SMTP_HOST` is set, the transport explicitly refuses to fake delivery — wire nodemailer (or a provider API) as documented in `docs/deployment.md`.
+3. **SMTP — implemented via nodemailer, unconfigured locally.** Without `SMTP_HOST`, development prints verification/reset links to the server log and production refuses to fake delivery (sends fail loudly). Configure `SMTP_HOST`/port/credentials for real mail.
 
-4. **S3 storage — boundary only.** `STORAGE_DRIVER=s3` throws a descriptive error; the local disk driver is the shipped implementation. The storage interface (`putObject/getObject/…`) is the integration surface.
+4. **S3 storage — implemented (SigV4, path-style).** `STORAGE_DRIVER=s3` uses the built-in S3-compatible driver (`putObject/getObject/objectExists/deleteObject`); files are always served through the authenticated download endpoint. Configure the bucket and keys as documented in `docs/deployment.md` section 8.
 
 5. **Redis — boundary only.** Rate limits, presence fan-out, and job state are in-process (single-instance only). Multi-instance deployments must implement the documented Redis adapters before scaling out.
 
@@ -20,7 +20,7 @@ Stated honestly, as required by the project's own engineering rules. Everything 
 
 8. **Push notifications.** In-app notifications and browser notifications (Notification API, content hidden when enabled) work; Web Push (service worker + VAPID) has schema (`PushSubscription`) but no delivery implementation.
 
-9. **BullMQ.** The prompt specified BullMQ+Redis for background jobs; without Redis the scheduler is the `POST /api/jobs/tick` endpoint. The job handlers are written so a BullMQ worker can adopt them unchanged.
+9. **BullMQ.** Background jobs are handled by the idempotent `POST /api/jobs/tick` endpoint, which `server.js` calls in-process every minute when `CRON_SECRET` is set (or an external scheduler can call it). Redis/BullMQ workers are not wired; the handlers are written so a BullMQ worker can adopt them unchanged.
 
 10. **OAuth sign-in.** The spec lists OAuth support; the implementation covers email+password, verification, reset, 2FA, sessions, and devices. OAuth providers (state + PKCE) are an integration task in `src/server/auth`.
 
