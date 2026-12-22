@@ -12,6 +12,7 @@
     "typecheck": "node scripts/run.mjs npx tsc --noEmit",
     "test": "node scripts/run.mjs npx vitest run",
     "test:watch": "node scripts/run.mjs npx vitest",
+    "test:e2e": "node scripts/run.mjs npx playwright test",
     "db:migrate": "node scripts/run.mjs npx prisma migrate dev",
     "db:deploy": "node scripts/run.mjs npx prisma migrate deploy",
     "db:push": "node scripts/run.mjs npx prisma db push",

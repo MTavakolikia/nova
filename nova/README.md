@@ -67,6 +67,7 @@ The dev server exposes **everything on port 3000**: pages, REST APIs, and the We
 | `npm run typecheck` | TypeScript strict check |
 | `npm run lint` | ESLint (flat config) |
 | `npm test` | Vitest unit + integration + security suites |
+| `npm run test:e2e` | Playwright end-to-end suite (needs built app + Google Chrome) |
 | `npm run db:push` / `db:migrate` / `db:deploy` | Schema sync / dev migrations / production migrations |
 | `npm run db:seed` | Demo data (idempotent) |
 
@@ -93,13 +94,26 @@ All variables are documented with examples in [`.env.example`](.env.example). Hi
 ## Testing
 
 ```bash
-npm test          # 57 tests: unit, integration, security
+npm test          # unit, integration and security suites
 npm run typecheck # strict TS, zero errors
 npm run lint      # ESLint, zero errors
 npm run build     # production build
+npm run test:e2e  # Playwright end-to-end suite (run after npm run build)
 ```
 
 The security suite covers IDOR/BOLA, unauthorized conversation access, cross-user search leakage, privilege escalation, CSRF origin enforcement, content-type validation, brute-force rate limiting, session revocation, file access authorization, AI tool authorization, secret encryption at rest, and response-header hardening.
+
+### End-to-end tests
+
+The Playwright suite lives in `tests/e2e/` and runs against the production build (`npm run build` first). It uses the locally installed Google Chrome (`channel: "chrome"` in `playwright.config.ts`), so no Playwright browser download is required.
+
+`tests/e2e/start-server.mjs` starts the production server on an isolated port (`3105` by default, override with `E2E_PORT`) with:
+
+- a temporary copy of the SQLite database in `.e2e-tmp/` and an isolated uploads directory, so `db/custom.db` and real uploads are never mutated;
+- an in-process SMTP sink that captures verification, password-reset and invite emails to `.e2e-tmp/emails.jsonl`;
+- a mock OpenAI-compatible streaming upstream, so AI chat streaming and stop-generation are tested without external credentials or network calls.
+
+Coverage spans authentication/2FA/password reset, messaging lifecycle (attachments, drafts, scheduling, search, archive, members, invites, reports), real-time presence/typing/receipts/websocket authorization, invite joins, settings/data export/account deletion, AI streaming/consent/history controls, Persian RTL/localization, themes and mobile layout. Run a single spec with `node scripts/run.mjs npx playwright test tests/e2e/auth.spec.ts`.
 
 ## Deployment
 
