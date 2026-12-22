@@ -2,12 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2, Monitor, Moon, Sun, ShieldCheck, Download, Trash2 } from "lucide-react";
+import { Monitor, Moon, Sun, ShieldCheck, Download, Trash2, Upload, MailCheck, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useSessionStore, type CurrentUser } from "@/stores/session-store";
 import { t, LOCALES } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { useAiModels } from "@/hooks/use-app-data";
+import { useAiModels, uploadFile } from "@/hooks/use-app-data";
 
 type Tab = "profile" | "privacy" | "security" | "appearance" | "notifications" | "ai";
 
@@ -18,6 +18,20 @@ interface SessionRow {
   createdAt: string;
   lastActiveAt: string;
   current: boolean;
+}
+
+interface SettingsResponse {
+  privacy: Record<string, unknown>;
+  notifications: Record<string, unknown>;
+  preferences: Record<string, unknown>;
+}
+
+function useUpdateUser() {
+  const setUser = useSessionStore((s) => s.setUser);
+  return (patch: Partial<CurrentUser>) => {
+    const current = useSessionStore.getState().user;
+    if (current) setUser({ ...current, ...patch });
+  };
 }
 
 export function SettingsPanel() {
@@ -39,11 +53,13 @@ export function SettingsPanel() {
       <div className="mx-auto max-w-2xl px-6 py-6">
         <h1 className="mb-1 text-xl font-semibold text-main">{t(locale, "settings")}</h1>
         <p className="mb-5 text-sm text-secondary">@{user?.username}</p>
-        <div className="mb-6 flex flex-wrap gap-2">
+        <div className="mb-6 flex flex-wrap gap-2" role="tablist">
           {tabs.map((x) => (
             <button
               key={x.key}
               type="button"
+              role="tab"
+              aria-selected={tab === x.key}
               onClick={() => setTab(x.key)}
               className={cn("rounded-full px-4 py-1.5 text-sm", tab === x.key ? "bg-accent text-white" : "bg-secondary text-main hover:bg-tertiary")}
             >
@@ -69,7 +85,7 @@ export function SettingsPanel() {
 function ProfileTab() {
   const locale = useSessionStore((s) => s.locale);
   const user = useSessionStore((s) => s.user);
-  const queryClient = useQueryClient();
+  const updateUser = useUpdateUser();
   const [displayName, setDisplayName] = useState(user?.displayName ?? "");
   const [username, setUsername] = useState(user?.username ?? "");
   const [bio, setBio] = useState(user?.bio ?? "");
@@ -77,13 +93,23 @@ function ProfileTab() {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [avatarPending, setAvatarPending] = useState(false);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(
+    user?.avatarFileId ? `/api/files/${user.avatarFileId}?inline=1` : null
+  );
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
 
   async function save() {
     setPending(true);
     setError(null);
     try {
-      await api.patch("/api/auth/me", { displayName, username, bio, statusText });
-      queryClient.invalidateQueries({ queryKey: ["me"] });
+      const res = await api.patch<{ user: Partial<CurrentUser> }>("/api/auth/me", {
+        displayName,
+        username,
+        bio,
+        statusText,
+      });
+      updateUser(res.user);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (err) {
@@ -93,20 +119,88 @@ function ProfileTab() {
     }
   }
 
+  async function uploadAvatar(file: File) {
+    setAvatarPending(true);
+    setError(null);
+    try {
+      const asset = await uploadFile(file);
+      const res = await api.patch<{ user: Partial<CurrentUser> }>("/api/auth/me", { avatarFileId: asset.id });
+      updateUser(res.user);
+      setAvatarUrl(`/api/files/${asset.id}?inline=1`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t(locale, "uploadFailed"));
+    } finally {
+      setAvatarPending(false);
+    }
+  }
+
+  async function resendVerification() {
+    if (!user?.email) return;
+    setError(null);
+    try {
+      await api.post("/api/auth/resend-verification", { email: user.email });
+      setVerifyMsg(t(locale, "verificationSent"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t(locale, "errorGeneric"));
+    }
+  }
+
   return (
     <section className="space-y-4">
+      <div className="flex items-center gap-4">
+        <div className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-sky-500 to-indigo-500 text-lg font-semibold text-white">
+          {avatarUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={avatarUrl} alt={user?.displayName ?? "Avatar"} className="h-full w-full object-cover" />
+          ) : (
+            (user?.displayName ?? "?").slice(0, 2).toUpperCase()
+          )}
+        </div>
+        <label className="flex cursor-pointer items-center gap-2 rounded-lg bg-secondary px-4 py-2 text-sm text-main hover:bg-tertiary">
+          {avatarPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+          {t(locale, "uploadAvatar")}
+          <input
+            type="file"
+            accept="image/*"
+            className="hidden"
+            aria-label={t(locale, "uploadAvatar")}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void uploadAvatar(f);
+              e.target.value = "";
+            }}
+          />
+        </label>
+      </div>
+
+      {!user?.emailVerified && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+          <span className="flex items-center gap-1.5">
+            <MailCheck className="h-4 w-4" /> {t(locale, "emailNotVerified")}
+          </span>
+          <button
+            type="button"
+            onClick={() => void resendVerification()}
+            className="rounded-lg bg-secondary px-3 py-1 text-xs text-main hover:bg-tertiary"
+          >
+            {t(locale, "resendVerification")}
+          </button>
+        </div>
+      )}
+      {verifyMsg && <p role="status" className="text-xs text-emerald-600 dark:text-emerald-400">{verifyMsg}</p>}
+
       <LabeledInput label={t(locale, "displayName")} value={displayName} onChange={setDisplayName} />
       <LabeledInput label={t(locale, "username")} value={username} onChange={setUsername} />
       <LabeledInput label={t(locale, "bio")} value={bio} onChange={setBio} />
       <LabeledInput label={t(locale, "status")} value={statusText} onChange={setStatusText} />
-      {error && <p className="text-sm text-danger">{error}</p>}
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       <button
         type="button"
-        onClick={save}
+        onClick={() => void save()}
         disabled={pending}
         className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
       >
-        {pending ? "…" : saved ? t(locale, "savedOk") : t(locale, "save")}
+        {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : saved ? t(locale, "savedOk") : t(locale, "save")}
       </button>
     </section>
   );
@@ -119,6 +213,7 @@ function ProfileTab() {
 function PrivacyTab() {
   const locale = useSessionStore((s) => s.locale);
   const user = useSessionStore((s) => s.user);
+  const updateUser = useUpdateUser();
   const [privacy, setPrivacy] = useState<Record<string, string | boolean>>({
     lastSeen: "everyone",
     onlineStatus: "everyone",
@@ -126,20 +221,28 @@ function PrivacyTab() {
     readReceipts: true,
   });
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
   useEffect(() => {
-    if (user?.privacy) setPrivacy({ ...privacy, ...user.privacy });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (user?.privacy) setPrivacy((p) => ({ ...p, ...user.privacy }));
   }, [user]);
 
   async function save(patch: Record<string, string | boolean>) {
     setPending(true);
-    setPrivacy((p) => ({ ...p, ...patch }));
-    await api.patch("/api/settings", { privacy: patch }).catch(() => {});
-    setPending(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1500);
+    setError(null);
+    try {
+      const res = await api.patch<SettingsResponse>("/api/settings", { privacy: patch });
+      const next = res.privacy as Record<string, string | boolean>;
+      setPrivacy((p) => ({ ...p, ...next }));
+      updateUser({ privacy: next });
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t(locale, "errorGeneric"));
+    } finally {
+      setPending(false);
+    }
   }
 
   return (
@@ -148,25 +251,33 @@ function PrivacyTab() {
         label={t(locale, "lastSeenVisibility")}
         value={String(privacy.lastSeen)}
         options={["everyone", "contacts", "nobody"]}
-        onChange={(v) => save({ lastSeen: v })}
+        disabled={pending}
+        onChange={(v) => void save({ lastSeen: v })}
+      />
+      <SelectRow
+        label={t(locale, "onlineStatusVisibility")}
+        value={String(privacy.onlineStatus ?? "everyone")}
+        options={["everyone", "contacts", "nobody"]}
+        disabled={pending}
+        onChange={(v) => void save({ onlineStatus: v })}
       />
       <SelectRow
         label={t(locale, "profilePhotoVisibility")}
         value={String(privacy.profilePhoto)}
         options={["everyone", "contacts", "nobody"]}
-        onChange={(v) => save({ profilePhoto: v })}
+        disabled={pending}
+        onChange={(v) => void save({ profilePhoto: v })}
       />
       <ToggleRow
         label={t(locale, "readReceipts")}
         checked={privacy.readReceipts !== false}
-        onChange={(v) => save({ readReceipts: v })}
+        onChange={(v) => void save({ readReceipts: v })}
       />
       <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-secondary">
-        🔒 {t(locale, "e2eeUnavailable")}
+        {t(locale, "e2eeUnavailable")}
       </p>
       <button
         type="button"
-        disabled={pending}
         onClick={async () => {
           const res = await api.post("/api/settings", { format: "json" });
           const blob = new Blob([JSON.stringify(res, null, 2)], { type: "application/json" });
@@ -174,12 +285,14 @@ function PrivacyTab() {
           a.href = URL.createObjectURL(blob);
           a.download = "nova-data-export.json";
           a.click();
+          URL.revokeObjectURL(a.href);
         }}
         className="flex items-center gap-2 rounded-lg bg-secondary px-4 py-2 text-sm text-main hover:bg-tertiary"
       >
         <Download className="h-4 w-4" /> {t(locale, "exportData")}
       </button>
-      {saved && <p className="text-xs text-emerald-600 dark:text-emerald-400">{t(locale, "saved")}</p>}
+      {saved && <p role="status" className="text-xs text-emerald-600 dark:text-emerald-400">{t(locale, "saved")}</p>}
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     </section>
   );
 }
@@ -190,7 +303,6 @@ function PrivacyTab() {
 
 function SecurityTab() {
   const locale = useSessionStore((s) => s.locale);
-  const queryClient = useQueryClient();
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [twoFa, setTwoFa] = useState<{ enabled: boolean; secret?: string; uri?: string; recoveryCodes?: string[] }>({ enabled: false });
   const [totp, setTotp] = useState("");
@@ -216,11 +328,17 @@ function SecurityTab() {
   }
 
   async function start2fa() {
-    const res = await api.post<{ secret: string; uri: string }>("/api/auth/2fa");
-    setTwoFa((s) => ({ ...s, secret: res.secret, uri: res.uri }));
+    setError(null);
+    try {
+      const res = await api.post<{ secret: string; uri: string }>("/api/auth/2fa");
+      setTwoFa((s) => ({ ...s, secret: res.secret, uri: res.uri }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t(locale, "errorGeneric"));
+    }
   }
 
   async function confirm2fa() {
+    setError(null);
     try {
       const res = await api.put<{ recoveryCodes: string[] }>("/api/auth/2fa", { totp });
       setTwoFa((s) => ({ ...s, enabled: true, recoveryCodes: res.recoveryCodes, secret: undefined }));
@@ -231,6 +349,7 @@ function SecurityTab() {
   }
 
   async function disable2fa() {
+    setError(null);
     try {
       await api.delete("/api/auth/2fa", { totp });
       setTwoFa({ enabled: false });
@@ -245,6 +364,7 @@ function SecurityTab() {
       setError(t(locale, "deleteAccountConfirm"));
       return;
     }
+    setError(null);
     try {
       await api.delete("/api/settings", { password, confirm: "DELETE" });
       window.location.assign("/login");
@@ -262,19 +382,19 @@ function SecurityTab() {
             <div key={s.id} className="flex items-center justify-between rounded-lg bg-secondary px-3 py-2 text-sm">
               <div>
                 <p className="text-main">
-                  {s.deviceName} {s.current && <span className="text-xs text-accent">· this device</span>}
+                  {s.deviceName} {s.current && <span className="text-xs text-accent">• this device</span>}
                 </p>
-                <p className="text-xs text-secondary">{s.ip} · {new Date(s.lastActiveAt).toLocaleString()}</p>
+                <p className="text-xs text-secondary">{s.ip} • {new Date(s.lastActiveAt).toLocaleString()}</p>
               </div>
               {!s.current && (
-                <button type="button" onClick={() => revoke(s.id)} className="text-xs text-danger hover:underline">
+                <button type="button" onClick={() => void revoke(s.id)} className="text-xs text-danger hover:underline">
                   {t(locale, "revoke")}
                 </button>
               )}
             </div>
           ))}
         </div>
-        <button type="button" onClick={revokeAll} className="mt-2 text-sm text-danger hover:underline">
+        <button type="button" onClick={() => void revokeAll()} className="mt-2 text-sm text-danger hover:underline">
           {t(locale, "revokeAll")}
         </button>
       </div>
@@ -286,22 +406,22 @@ function SecurityTab() {
         {twoFa.enabled ? (
           <div className="space-y-2">
             <p className="text-sm text-emerald-600 dark:text-emerald-400">Enabled</p>
-            <input value={totp} onChange={(e) => setTotp(e.target.value)} placeholder="000000" className="w-32 rounded-lg bg-secondary px-3 py-2 text-sm" />
-            <button type="button" onClick={disable2fa} className="block rounded-lg bg-secondary px-4 py-2 text-sm text-danger">
+            <input value={totp} onChange={(e) => setTotp(e.target.value)} placeholder="000000" aria-label="TOTP code" className="w-32 rounded-lg bg-secondary px-3 py-2 text-sm" />
+            <button type="button" onClick={() => void disable2fa()} className="block rounded-lg bg-secondary px-4 py-2 text-sm text-danger">
               {t(locale, "disable2fa")}
             </button>
           </div>
         ) : twoFa.secret ? (
           <div className="space-y-2">
-            <p className="rounded-lg bg-secondary px-3 py-2 font-mono text-xs break-all text-main">{twoFa.secret}</p>
+            <p className="rounded-lg bg-secondary px-3 py-2 font-mono text-xs break-all text-main" data-testid="totp-secret">{twoFa.secret}</p>
             <p className="text-xs text-secondary">Add this secret to your authenticator app, then confirm with a code.</p>
-            <input value={totp} onChange={(e) => setTotp(e.target.value)} placeholder="000000" className="w-32 rounded-lg bg-secondary px-3 py-2 text-sm" />
-            <button type="button" onClick={confirm2fa} className="block rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white">
+            <input value={totp} onChange={(e) => setTotp(e.target.value)} placeholder="000000" aria-label="TOTP code" className="w-32 rounded-lg bg-secondary px-3 py-2 text-sm" />
+            <button type="button" onClick={() => void confirm2fa()} className="block rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white">
               {t(locale, "enable2fa")}
             </button>
           </div>
         ) : (
-          <button type="button" onClick={start2fa} className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white">
+          <button type="button" onClick={() => void start2fa()} className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white">
             {t(locale, "enable2fa")}
           </button>
         )}
@@ -324,19 +444,21 @@ function SecurityTab() {
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           placeholder={t(locale, "password")}
+          aria-label={t(locale, "password")}
           className="mb-2 w-full max-w-xs rounded-lg bg-secondary px-3 py-2 text-sm"
         />
         <input
           value={deleteConfirm}
           onChange={(e) => setDeleteConfirm(e.target.value)}
           placeholder={t(locale, "deleteAccountConfirm")}
+          aria-label={t(locale, "deleteAccountConfirm")}
           className="mb-2 w-full max-w-xs rounded-lg bg-secondary px-3 py-2 text-sm"
         />
-        <button type="button" onClick={deleteAccount} className="flex items-center gap-2 rounded-lg bg-danger px-4 py-2 text-sm font-semibold text-white">
+        <button type="button" onClick={() => void deleteAccount()} className="flex items-center gap-2 rounded-lg bg-danger px-4 py-2 text-sm font-semibold text-white">
           <Trash2 className="h-4 w-4" /> {t(locale, "deleteAccount")}
         </button>
       </div>
-      {error && <p className="text-sm text-danger">{error}</p>}
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     </section>
   );
 }
@@ -350,9 +472,15 @@ function AppearanceTab() {
   const theme = useSessionStore((s) => s.theme);
   const setTheme = useSessionStore((s) => s.setTheme);
   const setLocale = useSessionStore((s) => s.setLocale);
+  const updateUser = useUpdateUser();
 
   async function persist(patch: Record<string, string>) {
-    await api.patch("/api/settings", { preferences: patch }).catch(() => {});
+    try {
+      const res = await api.patch<SettingsResponse>("/api/settings", { preferences: patch });
+      updateUser({ preferences: res.preferences as CurrentUser["preferences"] });
+    } catch {
+      /* local preference remains applied; server sync can be retried */
+    }
   }
 
   return (
@@ -367,9 +495,10 @@ function AppearanceTab() {
               <button
                 key={key}
                 type="button"
+                aria-pressed={theme === key}
                 onClick={() => {
                   setTheme(key);
-                  persist({ theme: key });
+                  void persist({ theme: key });
                 }}
                 className={cn("flex items-center gap-2 rounded-lg px-4 py-2 text-sm", theme === key ? "bg-accent text-white" : "bg-secondary text-main")}
               >
@@ -386,9 +515,10 @@ function AppearanceTab() {
             <button
               key={l}
               type="button"
+              aria-pressed={locale === l}
               onClick={() => {
                 setLocale(l);
-                persist({ locale: l });
+                void persist({ locale: l });
               }}
               className={cn("rounded-lg px-4 py-2 text-sm", locale === l ? "bg-accent text-white" : "bg-secondary text-main")}
             >
@@ -407,28 +537,89 @@ function AppearanceTab() {
 
 function NotificationsTab() {
   const locale = useSessionStore((s) => s.locale);
-  const [pushGranted, setPushGranted] = useState(false);
-  const [preview, setPreview] = useState(false);
+  const user = useSessionStore((s) => s.user);
+  const updateUser = useUpdateUser();
+  const [notif, setNotif] = useState<Record<string, boolean>>({
+    inAppMessages: true,
+    inAppSecurity: true,
+    pushEnabled: false,
+    previewMessages: false,
+  });
+  const [permission, setPermission] = useState<NotificationPermission | "unsupported">("default");
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
 
   useEffect(() => {
-    if ("Notification" in window) setPushGranted(Notification.permission === "granted");
+    if (user?.notifications) setNotif((n) => ({ ...n, ...user.notifications }));
+  }, [user]);
+
+  useEffect(() => {
+    if ("Notification" in window) setPermission(Notification.permission);
+    else setPermission("unsupported");
   }, []);
+
+  async function save(patch: Record<string, boolean>) {
+    setPending(true);
+    setError(null);
+    try {
+      const res = await api.patch<SettingsResponse>("/api/settings", { notifications: patch });
+      const next = res.notifications as Record<string, boolean>;
+      setNotif((n) => ({ ...n, ...next }));
+      updateUser({ notifications: next });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t(locale, "errorGeneric"));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function togglePush() {
+    if (!("Notification" in window)) return;
+    const desired = !notif.pushEnabled;
+    let granted = permission === "granted";
+    if (desired && !granted) {
+      try {
+        const res = await Notification.requestPermission();
+        granted = res === "granted";
+        setPermission(res);
+      } catch {
+        granted = false;
+      }
+    }
+    await save({ pushEnabled: desired && granted ? true : false });
+  }
 
   return (
     <section className="space-y-4">
       <ToggleRow
-        label="Browser notifications"
-        checked={pushGranted}
-        onChange={async () => {
-          if (!("Notification" in window)) return;
-          const res = await Notification.requestPermission();
-          setPushGranted(res === "granted");
-        }}
+        label={t(locale, "browserNotifications")}
+        checked={notif.pushEnabled === true && permission === "granted"}
+        onChange={() => void togglePush()}
       />
-      <ToggleRow label="Message preview in notifications" checked={preview} onChange={setPreview} />
+      <ToggleRow
+        label={t(locale, "messagePreview")}
+        checked={notif.previewMessages === true}
+        onChange={(v) => void save({ previewMessages: v })}
+      />
+      <ToggleRow
+        label="In-app messages"
+        checked={notif.inAppMessages !== false}
+        onChange={(v) => void save({ inAppMessages: v })}
+      />
+      <ToggleRow
+        label="In-app security alerts"
+        checked={notif.inAppSecurity !== false}
+        onChange={(v) => void save({ inAppSecurity: v })}
+      />
       <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-secondary">
-        Sensitive message content is hidden in notifications by default.
+        {permission === "unsupported"
+          ? "Browser notifications are not supported in this browser."
+          : permission === "denied"
+            ? "Browser notifications are blocked in your browser settings."
+            : "Sensitive message content is hidden in notifications by default."}
       </p>
+      {pending && <Loader2 className="h-4 w-4 animate-spin text-secondary" />}
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     </section>
   );
 }
@@ -439,11 +630,13 @@ function NotificationsTab() {
 
 function AiTab() {
   const locale = useSessionStore((s) => s.locale);
-  const { data: modelsData } = useAiModelsSafe();
+  const queryClient = useQueryClient();
+  const { data: modelsData } = useAiModels();
   const [allowTools, setAllowTools] = useState(true);
   const [providerConsent, setProviderConsent] = useState(false);
   const [dailyLimit, setDailyLimit] = useState(100000);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (modelsData?.settings) {
@@ -454,14 +647,21 @@ function AiTab() {
   }, [modelsData]);
 
   async function save() {
-    await api.patch("/api/ai/usage", { allowTools, providerConsent, dailyTokenLimit: dailyLimit });
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1500);
+    setError(null);
+    try {
+      await api.patch("/api/ai/usage", { allowTools, providerConsent, dailyTokenLimit: dailyLimit });
+      queryClient.invalidateQueries({ queryKey: ["ai-models"] });
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t(locale, "errorGeneric"));
+    }
   }
 
   async function clearHistory() {
     await api.delete("/api/ai/usage");
-    window.location.reload();
+    queryClient.invalidateQueries({ queryKey: ["ai-conversations"] });
+    queryClient.invalidateQueries({ queryKey: ["ai-models"] });
   }
 
   return (
@@ -486,19 +686,16 @@ function AiTab() {
         </p>
       )}
       <div className="flex gap-2">
-        <button type="button" onClick={save} className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white">
+        <button type="button" onClick={() => void save()} className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white">
           {saved ? t(locale, "saved") : t(locale, "save")}
         </button>
-        <button type="button" onClick={clearHistory} className="rounded-lg bg-secondary px-4 py-2 text-sm text-danger">
+        <button type="button" onClick={() => void clearHistory()} className="rounded-lg bg-secondary px-4 py-2 text-sm text-danger">
           Clear AI history
         </button>
       </div>
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     </section>
   );
-}
-
-function useAiModelsSafe() {
-  return useAiModels();
 }
 
 // ---------------------------------------------------------------------------
@@ -523,19 +720,22 @@ function SelectRow({
   value,
   options,
   onChange,
+  disabled,
 }: {
   label: string;
   value: string;
   options: string[];
   onChange: (v: string) => void;
+  disabled?: boolean;
 }) {
   return (
     <label className="flex items-center justify-between gap-4">
       <span className="text-sm text-main">{label}</span>
       <select
         value={value}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
-        className="rounded-lg bg-secondary px-3 py-1.5 text-sm text-main outline-none"
+        className="rounded-lg bg-secondary px-3 py-1.5 text-sm text-main outline-none disabled:opacity-50"
       >
         {options.map((o) => (
           <option key={o} value={o}>{o}</option>
@@ -553,14 +753,12 @@ function ToggleRow({ label, checked, onChange }: { label: string; checked: boole
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-label={label}
         onClick={() => onChange(!checked)}
-        className={cn("h-6 w-11 rounded-full transition-colors", checked ? "bg-accent" : "bg-tertiary")}
+        className={cn("h-6 w-11 shrink-0 rounded-full transition-colors", checked ? "bg-accent" : "bg-tertiary")}
       >
-        <span className={cn("block h-5 w-5 translate-x-0.5 rounded-full bg-white transition-transform rtl:translate-x-[-2px]", checked ? "translate-x-[22px] rtl:translate-x-[-22px]" : "")} />
+        <span className={cn("block h-5 w-5 rounded-full bg-white transition-transform", checked ? "translate-x-[22px] rtl:-translate-x-[22px]" : "translate-x-0.5 rtl:-translate-x-0.5")} />
       </button>
     </label>
   );
 }
-
-void useQueryClient;
-void Loader2;

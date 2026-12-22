@@ -28,6 +28,8 @@ export interface ChatStreamOptions {
   /** Optional provider/model override for this turn. */
   providerKey?: string;
   modelKey?: string;
+  /** Aborts the upstream provider request when the client stops generation. */
+  signal?: AbortSignal;
 }
 
 export interface ChatStreamResult {
@@ -142,6 +144,7 @@ export async function startAIChat(opts: ChatStreamOptions): Promise<ChatStreamRe
     conversationId: conv.id,
     userId: opts.userId,
     userMessageId: userMessage.id,
+    signal: opts.signal,
   });
 
   return { provider: providerKey, model: modelKey, stream };
@@ -156,6 +159,7 @@ async function* runProviderStream(ctx: {
   conversationId: string;
   userId: string;
   userMessageId: string;
+  signal?: AbortSignal;
 }): AsyncGenerator<ProviderStreamEvent | { type: "assistant-message"; id: string; content: string }, void, undefined> {
   const working = [...ctx.messages];
   let fullText = "";
@@ -180,6 +184,7 @@ async function* runProviderStream(ctx: {
       model: ctx.modelKey,
       messages: working,
       tools: toolsAllowed && ctx.tools.length > 0 ? ctx.tools : undefined,
+      signal: ctx.signal,
     })) {
       if (ev.type === "text-delta") {
         textBuffer += ev.text;

@@ -46,6 +46,7 @@ export interface ChatMessage {
   reactions: Array<{ emoji: string; count: number; userIds: string[] }>;
   replyPreview: { id: string; senderName: string; snippet: string } | null;
   state: "sent" | "delivered" | "read" | "failed";
+  pinned?: boolean;
   scheduledFor?: string | null;
 }
 
@@ -93,29 +94,49 @@ export function useMessages(conversationId: string | null) {
   const queryClient = useQueryClient();
   useWsEvents((event) => {
     const type = event["type"];
+    const eventConv = event["conversationId"] as string | undefined;
+    // Conversation list (ordering, previews, unread badges) is global: any
+    // message event in any conversation can change it.
+    if (type === "message:new" || type === "message:updated" || type === "message:deleted" || type === "message:reactions") {
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    }
     if (!conversationId) return;
-    if (type === "message:new" && (event["conversationId"] as string) === conversationId) {
+    if (type === "message:new" && eventConv === conversationId) {
       const message = event["message"] as ChatMessage;
       queryClient.setQueryData<{ messages: ChatMessage[]; hasMore: boolean }>(["messages", conversationId], (old) => {
         if (!old) return { messages: [message], hasMore: false };
         if (old.messages.some((m) => m.id === message.id)) return old;
         return { ...old, messages: [...old.messages, message] };
       });
-      queryClient.invalidateQueries({ queryKey: ["conversations"] });
     }
-    if ((type === "message:updated" || type === "message:deleted" || type === "message:reactions") && (event["conversationId"] as string) === conversationId) {
+    if ((type === "message:updated" || type === "message:deleted" || type === "message:reactions") && eventConv === conversationId) {
       queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
     }
-    if (type === "receipts" && (event["conversationId"] as string) === conversationId) {
+    if (type === "receipts" && eventConv === conversationId) {
       queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
     }
-    if (type === "conversation:updated") {
+    if (type === "conversation:updated" && (eventConv === conversationId || !eventConv)) {
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
       queryClient.invalidateQueries({ queryKey: ["conversation", conversationId] });
     }
   });
 
   return query;
+}
+
+/**
+ * Subscribe the connection to a conversation room while it is open. Room
+ * subscription is required to receive ephemeral `typing`/`read` events.
+ */
+export function useConversationRoom(conversationId: string | null) {
+  useEffect(() => {
+    if (!conversationId) return;
+    const ws = getWs();
+    ws.send({ type: "subscribe", conversationId });
+    return () => {
+      ws.send({ type: "unsubscribe", conversationId });
+    };
+  }, [conversationId]);
 }
 
 export function useTypingSender(conversationId: string | null) {
@@ -133,12 +154,24 @@ export function useTypingSender(conversationId: string | null) {
 }
 
 export function useReadMarker(conversationId: string | null, uptoSeq: number | null) {
-  const lastMarked = useRef(0);
+  const queryClient = useQueryClient();
+  const lastMarked = useRef<{ conversationId: string | null; seq: number }>({ conversationId: null, seq: 0 });
   useEffect(() => {
-    if (!conversationId || uptoSeq === null || uptoSeq <= lastMarked.current) return;
-    lastMarked.current = uptoSeq;
+    if (!conversationId || uptoSeq === null) return;
+    // Track the read cursor per conversation so switching chats never skips marks.
+    if (lastMarked.current.conversationId !== conversationId) {
+      lastMarked.current = { conversationId, seq: 0 };
+    }
+    if (uptoSeq <= lastMarked.current.seq) return;
+    lastMarked.current.seq = uptoSeq;
     getWs().send({ type: "read", conversationId, seq: uptoSeq });
-  }, [conversationId, uptoSeq]);
+    // Server advances lastReadSeq without echoing to the reader; refresh the
+    // list shortly after so unread badges clear.
+    const timer = setTimeout(() => {
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [conversationId, uptoSeq, queryClient]);
 }
 
 export function useUsersSearch(q: string) {
@@ -217,7 +250,8 @@ export function useAiMessages(conversationId: string | null) {
   });
 }
 
-/** Upload an attachment and return the file asset id. */
+/** Upload an attachment and return the file asset metadata. */
 export async function uploadFile(file: File): Promise<{ id: string; name: string; mimeType: string; size: number }> {
-  return api.upload("/api/files/upload", file);
+  const res = await api.upload<{ file: { id: string; name: string; mimeType: string; size: number } }>("/api/files/upload", file);
+  return res.file;
 }

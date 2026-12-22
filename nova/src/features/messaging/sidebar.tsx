@@ -1,6 +1,6 @@
 "use client";
 
-import { MessageSquare, User, Users, Radio, Bookmark, BookUser, Phone, Sparkles, Settings as SettingsIcon, Wifi, WifiOff } from "lucide-react";
+import { MessageSquare, User, Users, Radio, Bookmark, BookUser, Phone, Sparkles, Settings as SettingsIcon, Wifi, WifiOff, LogOut } from "lucide-react";
 import { useSessionStore } from "@/stores/session-store";
 import { t } from "@/lib/i18n";
 import type { NavSection } from "./workspace";
@@ -20,10 +20,12 @@ const NAV: Array<{ key: NavSection; icon: React.ComponentType<{ className?: stri
 export function Sidebar({
   section,
   onSection,
+  onLogout,
   connected,
 }: {
   section: NavSection;
   onSection: (s: NavSection) => void;
+  onLogout: () => void;
   connected: boolean;
 }) {
   const locale = useSessionStore((s) => s.locale);
@@ -60,6 +62,15 @@ export function Sidebar({
         >
           {(user?.displayName ?? "?").slice(0, 2).toUpperCase()}
         </div>
+        <button
+          type="button"
+          onClick={onLogout}
+          title={t(locale, "logout")}
+          aria-label={t(locale, "logout")}
+          className="flex h-9 w-9 items-center justify-center rounded-xl text-secondary transition-colors hover:bg-tertiary hover:text-danger"
+        >
+          <LogOut className="h-4 w-4" />
+        </button>
       </div>
     </nav>
   );

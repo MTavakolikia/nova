@@ -35,7 +35,11 @@ export function LoginScreen({ onAuthed }: { onAuthed?: () => void }) {
       if (totp) payload.totp = totp;
       const res = await api.post<{ user: CurrentUser }>("/api/auth/login", payload);
       useSessionStore.getState().setUser(res.user);
-      if (onAuthed) {
+      const rawNext = new URLSearchParams(window.location.search).get("next");
+      const safeNext = rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : null;
+      if (safeNext) {
+        window.location.assign(safeNext);
+      } else if (onAuthed) {
         onAuthed();
         // Full reload so the server component re-renders "/" with the workspace.
         window.location.assign("/");

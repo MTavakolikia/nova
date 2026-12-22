@@ -17,6 +17,8 @@ const g = globalThis as unknown as { __novaWs?: WsManager };
  * Singleton WS connection shared by every component. Handles:
  *  - reconnect with exponential backoff + jitter
  *  - heartbeats (keepalive through proxies)
+ *  - queuing outbound events until the socket is OPEN (so subscribe/read/
+ *    typing events sent during initial connect are never dropped)
  *  - room subscription bookkeeping (re-subscribes after reconnect)
  *  - delivery ACKs for received messages (delivered receipts)
  */
@@ -26,16 +28,25 @@ function getManager(): WsManager {
     handlers: new Set(),
     socket: null,
     send(event) {
-      if (manager.socket?.readyState === WebSocket.OPEN) {
-        manager.socket.send(JSON.stringify(event));
-      }
+      manager.send(event);
     },
   };
 
   let attempts = 0;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
+  let closedForAuth = false;
   const subscribedRooms = new Set<string>();
   const lastSeenSeqs = new Map<string, number>(); // conversationId -> last seq acked
+  const pending: Array<Record<string, unknown>> = [];
+  const MAX_PENDING = 200;
+
+  function rawSend(event: Record<string, unknown>) {
+    if (manager.socket?.readyState === WebSocket.OPEN) {
+      manager.socket.send(JSON.stringify(event));
+      return true;
+    }
+    return false;
+  }
 
   function connect() {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -47,6 +58,11 @@ function getManager(): WsManager {
       // Re-subscribe to previously joined rooms (multi-device sync)
       for (const roomId of subscribedRooms) {
         ws.send(JSON.stringify({ type: "subscribe", conversationId: roomId }));
+      }
+      // Flush events queued while the socket was connecting/reconnecting.
+      const queued = pending.splice(0, pending.length);
+      for (const event of queued) {
+        ws.send(JSON.stringify(event));
       }
       heartbeat = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
@@ -96,9 +112,18 @@ function getManager(): WsManager {
     ws.onclose = (ev) => {
       if (heartbeat) clearInterval(heartbeat);
       heartbeat = null;
-      manager.socket = null;
+      if (manager.socket === ws) manager.socket = null;
+      for (const handler of manager.handlers) {
+        try {
+          handler({ type: "ws:closed" });
+        } catch { /* noop */ }
+      }
       // 4001 = auth failure; do not loop on unauthorized sockets
-      if (ev.code === 4001) return;
+      if (ev.code === 4001) {
+        closedForAuth = true;
+        pending.length = 0;
+        return;
+      }
       // Exponential backoff with jitter: 1s, 2s, 4s ... capped at 30s
       const delay = Math.min(30000, 1000 * 2 ** attempts) * (0.5 + Math.random() * 0.5);
       attempts += 1;
@@ -110,19 +135,25 @@ function getManager(): WsManager {
     };
   }
 
-  // Expose subscribe bookkeeping through a wrapper event
-  const originalSend = manager.send.bind(manager);
+  // Wrap send with room bookkeeping + outbound queueing.
   manager.send = (event) => {
     if (event["type"] === "subscribe" && typeof event["conversationId"] === "string") {
       subscribedRooms.add(event["conversationId"] as string);
       // catch up on read position
       const seq = lastSeenSeqs.get(event["conversationId"] as string);
-      if (seq) originalSend({ type: "read", conversationId: event["conversationId"], seq });
+      if (seq) {
+        const readEvent = { type: "read", conversationId: event["conversationId"], seq };
+        if (!rawSend(readEvent) && !closedForAuth) pending.push(readEvent);
+      }
     }
     if (event["type"] === "unsubscribe" && typeof event["conversationId"] === "string") {
       subscribedRooms.delete(event["conversationId"] as string);
     }
-    originalSend(event);
+    if (rawSend(event)) return;
+    if (closedForAuth) return;
+    // Queue until the socket opens; drop oldest if a caller floods.
+    if (pending.length >= MAX_PENDING) pending.shift();
+    pending.push(event);
   };
 
   g.__novaWs = manager;
@@ -130,7 +161,7 @@ function getManager(): WsManager {
   return manager;
 }
 
-/** Subscribe a component to WS events. Returns a cleanup function. */
+/** Subscribe a component to WS events. */
 export function useWsEvents(handler: WsEventHandler): void {
   const ref = useRef(handler);
   ref.current = handler;

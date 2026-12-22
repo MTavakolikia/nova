@@ -66,6 +66,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     return NextResponse.json({ error: { code: "validation_error", message: "Invalid conversation id" } }, { status: 400 });
   }
 
+  const abortController = new AbortController();
+
   let stream: AsyncGenerator<unknown, void, undefined>;
   try {
     const result = await startAIChat({
@@ -74,6 +76,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       content: body.content,
       providerKey: body.providerKey,
       modelKey: body.modelKey,
+      signal: abortController.signal,
     });
     stream = result.stream as AsyncGenerator<unknown, void, undefined>;
   } catch (err) {
@@ -93,16 +96,27 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   }
 
   const encoder = new TextEncoder();
+  let clientClosed = false;
   const eventStream = new ReadableStream({
     async start(controller) {
       const send = (event: string, data: unknown) => {
-        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        if (clientClosed) return false;
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+          return true;
+        } catch {
+          // Client disconnected and the stream was cancelled.
+          clientClosed = true;
+          return false;
+        }
       };
       try {
         for await (const ev of stream) {
+          if (clientClosed) break;
           const e = ev as { type: string; text?: string; id?: string; message?: string };
-          if (e.type === "text-delta") send("delta", { text: e.text });
-          else if (e.type === "assistant-message") send("done", { messageId: e.id });
+          if (e.type === "text-delta") {
+            if (!send("delta", { text: e.text })) break;
+          } else if (e.type === "assistant-message") send("done", { messageId: e.id });
           else if (e.type === "error") {
             console.error(
               JSON.stringify({
@@ -118,23 +132,34 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
           }
           // usage/tool events stay server-side (audit) — not exposed to client
         }
-        send("end", {});
+        if (!clientClosed) send("end", {});
       } catch (err) {
-        console.error(
-          JSON.stringify({
-            ts: new Date().toISOString(),
-            level: "error",
-            msg: "ai_chat_stream_failed",
-            userId: auth.userId,
-            conversationId: id,
-            err: err instanceof Error ? err.stack : String(err),
-          })
-        );
-        send("error", { message: "AI stream interrupted" });
-        send("end", {});
+        if (!clientClosed) {
+          console.error(
+            JSON.stringify({
+              ts: new Date().toISOString(),
+              level: "error",
+              msg: "ai_chat_stream_failed",
+              userId: auth.userId,
+              conversationId: id,
+              err: err instanceof Error ? err.stack : String(err),
+            })
+          );
+          send("error", { message: "AI stream interrupted" });
+          send("end", {});
+        }
       } finally {
-        controller.close();
+        clientClosed = true;
+        try {
+          controller.close();
+        } catch {
+          /* stream already closed/cancelled */
+        }
       }
+    },
+    cancel() {
+      clientClosed = true;
+      abortController.abort();
     },
   });
 

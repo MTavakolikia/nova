@@ -1,12 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { Check, CheckCheck, Clock, AlertCircle, Copy, Pencil, Pin, Reply, Trash2, Forward } from "lucide-react";
+import { Check, CheckCheck, Clock, AlertCircle, Copy, Pencil, Pin, PinOff, Reply, Trash2, Forward, SmilePlus, Flag, Users, Bookmark, Radio } from "lucide-react";
 import { useSessionStore } from "@/stores/session-store";
 import { t, formatDateTime } from "@/lib/i18n";
 import { initialsOf, avatarGradient, cn, formatBytes, formatDuration, truncate } from "@/lib/utils";
 import { fileUrl } from "@/lib/api";
 import type { ChatMessage } from "@/hooks/use-app-data";
+
+const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉"];
 
 export function MessageBubble({
   message: m,
@@ -17,6 +19,8 @@ export function MessageBubble({
   onDelete,
   onReact,
   onPin,
+  onForward,
+  onReport,
 }: {
   message: ChatMessage;
   isOwn: boolean;
@@ -26,10 +30,14 @@ export function MessageBubble({
   onDelete: () => void;
   onReact: (emoji: string) => void;
   onPin: () => void;
+  onForward: () => void;
+  onReport: () => void;
 }) {
   const locale = useSessionStore((s) => s.locale);
+  const meId = useSessionStore((s) => s.user?.id);
   const [showActions, setShowActions] = useState(false);
-  const mine = useSessionStore((s) => s.user?.id) === m.sender?.id;
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const mine = meId === m.sender?.id;
 
   if (m.deletedAt || m.type === "SYSTEM") {
     return (
@@ -56,7 +64,10 @@ export function MessageBubble({
     <div
       className={cn("group my-1 flex items-end gap-2", mine ? "justify-end" : "justify-start")}
       onMouseEnter={() => setShowActions(true)}
-      onMouseLeave={() => setShowActions(false)}
+      onMouseLeave={() => {
+        setShowActions(false);
+        setPickerOpen(false);
+      }}
     >
       {!mine && (
         <div className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-semibold text-white", avatarGradient(m.sender?.id ?? m.id))}>
@@ -69,14 +80,39 @@ export function MessageBubble({
         {showActions && (
           <div className={cn("absolute -top-4 z-10 flex gap-0.5 rounded-lg bg-app px-1 py-0.5 shadow border border-app", mine ? "end-2" : "start-2")}>
             <BubbleAction icon={Reply} label={t(locale, "reply")} onClick={onReply} />
+            <BubbleAction icon={SmilePlus} label={t(locale, "react")} onClick={() => setPickerOpen((v) => !v)} />
             {mine && <BubbleAction icon={Pencil} label={t(locale, "edit")} onClick={onEdit} />}
+            <BubbleAction icon={Forward} label={t(locale, "forward")} onClick={onForward} />
             <BubbleAction
               icon={Copy}
               label={t(locale, "copy")}
               onClick={() => navigator.clipboard?.writeText(m.content).catch(() => {})}
             />
-            {!isChannel && <BubbleAction icon={Pin} label={t(locale, "pin")} onClick={onPin} />}
+            {!isChannel && (
+              <BubbleAction icon={m.pinned ? PinOff : Pin} label={m.pinned ? t(locale, "unpin") : t(locale, "pin")} onClick={onPin} />
+            )}
+            {!mine && <BubbleAction icon={Flag} label={t(locale, "report")} onClick={onReport} />}
             {mine && <BubbleAction icon={Trash2} label={t(locale, "delete")} onClick={onDelete} danger />}
+          </div>
+        )}
+
+        {/* Reaction picker */}
+        {pickerOpen && (
+          <div className={cn("absolute -top-12 z-20 flex gap-0.5 rounded-full border border-app bg-app px-2 py-1 shadow-lg", mine ? "end-0" : "start-0")}>
+            {QUICK_REACTIONS.map((e) => (
+              <button
+                key={e}
+                type="button"
+                aria-label={`${t(locale, "react")} ${e}`}
+                className="rounded-full p-1 text-base hover:bg-tertiary"
+                onClick={() => {
+                  setPickerOpen(false);
+                  onReact(e);
+                }}
+              >
+                {e}
+              </button>
+            ))}
           </div>
         )}
 
@@ -101,8 +137,13 @@ export function MessageBubble({
           <MessageContent message={m} />
 
           <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-secondary">
+            {m.pinned && <Pin className="h-3 w-3 text-accent" />}
             {m.editedAt && <span>{t(locale, "edited")}</span>}
-            {m.scheduledFor && !m.deletedAt && <span title={m.scheduledFor}>⏰</span>}
+            {m.scheduledFor && !m.deletedAt && (
+              <span title={m.scheduledFor}>
+                <Clock className="inline h-3 w-3" />
+              </span>
+            )}
             <span>{formatDateTime(m.createdAt, locale)}</span>
             {mine && stateIcon}
           </div>
@@ -117,7 +158,7 @@ export function MessageBubble({
                   onClick={() => onReact(r.emoji)}
                   className={cn(
                     "flex items-center gap-1 rounded-full px-2 py-0.5 text-xs",
-                    r.userIds.includes(useSessionStore.getState().user?.id ?? "") ? "bg-accent/20 text-accent" : "bg-tertiary text-secondary"
+                    r.userIds.includes(meId ?? "") ? "bg-accent/20 text-accent" : "bg-tertiary text-secondary"
                   )}
                 >
                   <span>{r.emoji}</span>
@@ -173,6 +214,7 @@ function MessageContent({ message: m }: { message: ChatMessage }) {
             />
           </a>
         ))}
+        {m.content && <p className="whitespace-pre-wrap break-words">{m.content}</p>}
       </div>
     );
   }
@@ -201,13 +243,14 @@ function MessageContent({ message: m }: { message: ChatMessage }) {
             rel="noopener noreferrer"
             className="flex items-center gap-2 rounded-xl bg-tertiary px-3 py-2 text-xs hover:opacity-80"
           >
-            <span className="text-lg">📄</span>
+            <span className="text-lg">📎</span>
             <span className="min-w-0">
               <span className="block truncate font-medium text-main">{a.name}</span>
               <span className="text-secondary">{formatBytes(a.size)}</span>
             </span>
           </a>
         ))}
+        {m.content && <p className="whitespace-pre-wrap break-words">{m.content}</p>}
       </div>
     );
   }
@@ -237,4 +280,6 @@ function CodeBlock({ content }: { content: string }) {
   );
 }
 
-void Forward;
+void Users;
+void Bookmark;
+void Radio;

@@ -63,6 +63,7 @@ export interface SerializedMessage {
   reactions: Array<{ emoji: string; count: number; userIds: string[] }>;
   replyPreview: { id: string; senderName: string; snippet: string } | null;
   state: "sent" | "delivered" | "read" | "failed";
+  pinned?: boolean;
   viewCount?: number;
   scheduledFor?: string | null;
 }
@@ -71,6 +72,7 @@ type DbMessage = {
   id: string; seq: number; conversationId: string; type: string; content: string;
   replyToId: string | null; forwardFromId: string | null; payloadJson: string | null;
   createdAt: Date; editedAt: Date | null; deletedAt: Date | null; viewCount: number;
+  pinnedAt?: Date | null;
   scheduledFor: Date | null;
   sender: { id: string; displayName: string; username: string; avatarFileId: string | null } | null;
   attachments: Array<{ id: string; fileId: string; kind: string; name: string; size: number; mimeType: string; width: number | null; height: number | null; duration: number | null }>;
@@ -107,6 +109,7 @@ export function serializeMessage(m: DbMessage, extra?: { state?: SerializedMessa
       ? { id: m.replyTo.id, senderName: m.replyTo.sender?.displayName ?? "Unknown", snippet: m.replyTo.content.slice(0, 140) }
       : null,
     state: extra?.state ?? "sent",
+    pinned: Boolean(m.pinnedAt),
     viewCount: m.viewCount,
     scheduledFor: m.scheduledFor?.toISOString() ?? null,
   };

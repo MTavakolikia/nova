@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Users, Radio, UserPlus } from "lucide-react";
 import { api } from "@/lib/api";
 import { useUsersSearch } from "@/hooks/use-app-data";
@@ -21,6 +22,7 @@ export function NewChatDialog({
   onOpenChat: (id: string) => void;
 }) {
   const locale = useSessionStore((s) => s.locale);
+  const queryClient = useQueryClient();
   const [mode, setMode] = useState<DialogKind>("chat");
   const [query, setQuery] = useState("");
   const [title, setTitle] = useState("");
@@ -54,6 +56,7 @@ export function NewChatDialog({
         type: "PRIVATE",
         peerUserId: userId,
       });
+      await queryClient.invalidateQueries({ queryKey: ["conversations"] });
       onOpenChat(res.conversationId);
     } catch (err) {
       setError(err instanceof Error ? err.message : t(locale, "errorGeneric"));
@@ -75,6 +78,7 @@ export function NewChatDialog({
         title: title.trim(),
         memberIds: selected,
       });
+      await queryClient.invalidateQueries({ queryKey: ["conversations"] });
       onOpenChat(res.conversationId);
     } catch (err) {
       setError(err instanceof Error ? err.message : t(locale, "errorGeneric"));

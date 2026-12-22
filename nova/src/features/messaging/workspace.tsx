@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { PhoneOff } from "lucide-react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useSessionStore, type CurrentUser } from "@/stores/session-store";
 import { api } from "@/lib/api";
+import { t } from "@/lib/i18n";
 import { Sidebar } from "./sidebar";
 import { ChatList } from "./chat-list";
 import { ConversationView } from "./conversation";
@@ -22,6 +24,7 @@ export function Workspace() {
       })
   );
   const setUser = useSessionStore((s) => s.setUser);
+  const locale = useSessionStore((s) => s.locale);
   const setLocale = useSessionStore((s) => s.setLocale);
   const setTheme = useSessionStore((s) => s.setTheme);
   const [section, setSection] = useState<NavSection>("all");
@@ -42,6 +45,12 @@ export function Workspace() {
         if (prefs?.theme) setTheme(prefs.theme);
         document.documentElement.lang = prefs?.locale ?? "en";
         document.documentElement.dir = prefs?.locale === "fa" ? "rtl" : "ltr";
+        // Deep link support (e.g. arriving from an accepted invite link).
+        const chatParam = new URLSearchParams(window.location.search).get("chat");
+        if (chatParam) {
+          setActiveChat(chatParam);
+          setMobileView("chat");
+        }
       })
       .catch(() => window.location.assign("/login"));
   }, [setUser, setLocale, setTheme]);
@@ -49,6 +58,7 @@ export function Workspace() {
   // WS connectivity indicator + notifications
   useWsEvents((event) => {
     if (event["type"] === "hello") setWsConnected(true);
+    if (event["type"] === "ws:closed") setWsConnected(false);
     if (event["type"] === "notification") {
       const n = event["notification"] as { title?: string; body?: string } | undefined;
       if (n && "Notification" in window && Notification.permission === "granted" && document.hidden) {
@@ -63,9 +73,19 @@ export function Workspace() {
     if (id.startsWith("ai-")) setAiOpen(true);
   };
 
+  async function handleLogout() {
+    try {
+      await api.post("/api/auth/logout", {});
+    } catch {
+      /* cookie/session already invalid */
+    }
+    useSessionStore.getState().setUser(null);
+    window.location.assign("/login");
+  }
+
   return (
     <QueryClientProvider client={queryClient}>
-      <div className="flex h-screen overflow-hidden bg-app text-main" dir={undefined}>
+      <div className="flex h-screen overflow-hidden bg-app text-main">
         {/* Desktop sidebar */}
         <aside className="hidden md:flex">
           <Sidebar
@@ -76,6 +96,7 @@ export function Workspace() {
               if (s === "ai") setAiOpen(true);
               if (s === "settings") setAiOpen(false);
             }}
+            onLogout={handleLogout}
             connected={wsConnected}
           />
         </aside>
@@ -90,14 +111,26 @@ export function Workspace() {
           />
         </div>
 
-        {/* Conversation */}
+        {/* Conversation / section content */}
         <main className={`${mobileView === "list" ? "hidden md:flex" : "flex"} flex-1 flex-col`}>
           {section === "settings" ? (
             <SettingsPanel />
+          ) : section === "calls" ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-secondary text-secondary">
+                <PhoneOff className="h-7 w-7" />
+              </div>
+              <h2 className="text-base font-semibold text-main">{t(locale, "calls")}</h2>
+              <p className="max-w-sm text-sm text-secondary">{t(locale, "callsUnavailable")}</p>
+            </div>
           ) : (
             <ConversationView
               conversationId={activeChat}
               onBack={() => setMobileView("list")}
+              onLeft={() => {
+                setActiveChat(null);
+                setMobileView("list");
+              }}
               onOpenAi={() => setAiOpen((v) => !v)}
             />
           )}
@@ -106,7 +139,14 @@ export function Workspace() {
         {/* AI assistant panel (desktop overlay / mobile full) */}
         {aiOpen && <AiPanel onClose={() => setAiOpen(false)} />}
 
-        <ContactsDialog open={contactsOpen} onClose={() => setContactsOpen(false)} onOpenChat={handleOpenChat} />
+        <ContactsDialog
+          open={contactsOpen}
+          onClose={() => {
+            setContactsOpen(false);
+            if (section === "contacts") setSection("all");
+          }}
+          onOpenChat={handleOpenChat}
+        />
       </div>
     </QueryClientProvider>
   );
