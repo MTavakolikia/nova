@@ -2,6 +2,9 @@ import { defineConfig, devices } from "@playwright/test";
 
 const port = process.env.E2E_PORT || "3105";
 const baseURL = `http://localhost:${port}`;
+// Local runs use the installed Google Chrome (no browser download needed).
+// CI sets PLAYWRIGHT_CHANNEL=chromium and installs Playwright's bundled Chromium.
+const browserChannel = process.env.PLAYWRIGHT_CHANNEL === "chromium" ? undefined : "chrome";
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -13,7 +16,7 @@ export default defineConfig({
   reporter: [["list"]],
   use: {
     baseURL,
-    channel: "chrome",
+    ...(browserChannel ? { channel: browserChannel } : {}),
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "off",
@@ -21,7 +24,10 @@ export default defineConfig({
   projects: [
     {
       name: "chrome",
-      use: { ...devices["Desktop Chrome"], channel: "chrome" },
+      use: {
+        ...devices["Desktop Chrome"],
+        ...(browserChannel ? { channel: browserChannel } : {}),
+      },
     },
   ],
   webServer: {

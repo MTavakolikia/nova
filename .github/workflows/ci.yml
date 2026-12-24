@@ -5,12 +5,20 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   quality:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: nova
+    env:
+      DATABASE_URL: file:./ci.db
+      APP_URL: http://localhost:3000
+      SERVER_ENCRYPTION_KEY: 4f8a2c9d1b7e6035af92c4d8e17b3065d9a1c3e7b5f208464e6a1c9b3d7f2058
     steps:
       - uses: actions/checkout@v4
 
@@ -23,14 +31,18 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Environment (test values only)
-        run: |
-          echo "DATABASE_URL=file:./test.db" >> $GITHUB_ENV
-          echo "SERVER_ENCRYPTION_KEY=ci_only_key_ci_only_key_ci_only_key_0123456789" >> $GITHUB_ENV
-          echo "APP_URL=http://localhost:3000" >> $GITHUB_ENV
-
       - name: Generate Prisma client
         run: npx prisma generate
+
+      - name: Validate Prisma schema and migrations
+        run: |
+          npx prisma validate
+          npx prisma migrate deploy
+          npx prisma migrate diff \
+            --from-migrations prisma/migrations \
+            --to-schema-datamodel prisma/schema.prisma \
+            --shadow-database-url "file:./ci-shadow.db" \
+            --exit-code
 
       - name: Typecheck (strict)
         run: npm run typecheck
@@ -43,6 +55,66 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: quality
+    defaults:
+      run:
+        working-directory: nova
+    env:
+      PLAYWRIGHT_CHANNEL: chromium
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: nova/package-lock.json
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Generate Prisma client
+        run: npx prisma generate
+      - name: Production build
+        run: npm run build
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end tests
+        run: npm run test:e2e
+
+  lighthouse:
+    runs-on: ubuntu-latest
+    needs: quality
+    defaults:
+      run:
+        working-directory: nova
+    env:
+      APP_URL: http://localhost:3100
+      NEXT_PUBLIC_APP_URL: http://localhost:3100
+      DATABASE_URL: file:./ci-lighthouse.db
+      SERVER_ENCRYPTION_KEY: 4f8a2c9d1b7e6035af92c4d8e17b3065d9a1c3e7b5f208464e6a1c9b3d7f2058
+      CRON_SECRET: ci-runner-cron-secret-0123456789
+      SUPER_ADMIN_EMAIL: ci-admin@nova.test
+      SUPER_ADMIN_USERNAME: ci_superadmin
+      SUPER_ADMIN_PASSWORD: CiRunnerStrongPass!2026
+      ENABLE_INTERNAL_SCHEDULER: "false"
+      PORT: "3100"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: nova/package-lock.json
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Prepare database and build
+        run: |
+          npx prisma generate
+          npx prisma db push --skip-generate
+          npm run build
+      - name: Lighthouse CI (landing page budgets)
+        run: npx --yes @lhci/cli@0.18.0 autorun
 
   audit:
     runs-on: ubuntu-latest
@@ -57,9 +129,13 @@ jobs:
           cache: npm
           cache-dependency-path: nova/package-lock.json
       - run: npm ci --no-audit --no-fund
-      # Dependency scanning: reports high/critical advisories in prod deps.
-      - name: Dependency audit
-        run: npm audit --omit=dev --audit-level=high || true
+      # Fail on critical runtime advisories. High advisories are printed for
+      # triage; the known Prisma 6 CLI transitive advisories (deepmerge-ts/effect)
+      # are tracked in docs/implementation-status.md pending the Prisma 7 move.
+      - name: Dependency audit (production dependencies)
+        run: |
+          npm audit --omit=dev --audit-level=critical
+          npm audit --omit=dev --audit-level=high || true
 
   docker:
     runs-on: ubuntu-latest

@@ -8,7 +8,7 @@ Error shape (uniform):
 { "error": { "code": "rate_limited", "message": "Too many requests", "details": null } }
 ```
 
-Mutating requests require `Content-Type: application/json` (or multipart for uploads) and a same-origin `Origin` header when present.
+Mutating requests require `Content-Type: application/json` (or multipart for uploads) and a same-origin `Origin` header when present. Every API response carries an `x-request-id` header echoed in structured server logs (a caller-supplied safe request ID is preserved, otherwise one is generated).
 
 ---
 
@@ -58,13 +58,25 @@ Mutating requests require `Content-Type: application/json` (or multipart for upl
 | PATCH | `/api/messages/:id` | ✓ sender | `{content}` edit (records history) |
 | DELETE | `/api/messages/:id` | ✓ sender/admin | Soft delete for everyone |
 | POST | `/api/messages/:id` | ✓ | `{action: "react", emoji}` · `{action: "pin", pinned}` · `{action: "forward", targetConversationIds}` |
+| POST | `/api/messages/bulk` | ✓ | `{action: "delete", messageIds}` (≤ 50) returns `{deleted, failed}`; `{action: "forward", messageIds, targetConversationIds}` (≤ 10 targets) re-checks message access and target membership per item |
+
+## Folders
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| GET | `/api/folders` | ✓ | Caller's folders ordered by `orderIdx` |
+| POST | `/api/folders` | ✓ | `{name, emoji?}` create (max 20 per user; `409` at limit) |
+| PATCH | `/api/folders/:id` | ✓ owner | Rename/update folder styling |
+| DELETE | `/api/folders/:id` | ✓ owner | Delete folder and clear member `folderId` references |
+
+Assign a chat to a folder with `PUT /api/conversations/:id` `{folderId}`; the folder must belong to the caller.
 
 ## Files
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| POST | `/api/files/upload` | ✓ | multipart `file` → `{file: {id, name, mimeType, size, ...}}` (signature-validated, scanned) |
-| GET | `/api/files/:id` | ✓ owner/member | Authorized download (`?inline=1` for images) |
+| POST | `/api/files/upload` | ✓ | multipart `file` → `{file: {id, name, mimeType, size, ...}}` (extension + signature validated, server-derived MIME, scanned) |
+| GET | `/api/files/:id` | ✓ owner/member | Authorized download (`?inline=1` for images; `nosniff` + disposition) |
 
 ## Search
 
@@ -133,7 +145,9 @@ All `/api/admin/**` routes require an authenticated, active `SUPER_ADMIN` (`role
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| GET | `/api/health` | – | DB + realtime status (no sensitive data) |
+| GET | `/api/health` | – | Detailed safe status: DB check, realtime hub stats, uptime (no sensitive data) |
+| GET | `/api/health/live` | – | Process liveness probe; never touches dependencies (`no-store`) |
+| GET | `/api/health/ready` | – | Readiness probe: database query; `503` with `not_ready` when unreachable (`no-store`) |
 | POST | `/api/jobs/tick` | `Authorization: Bearer CRON_SECRET` | Scheduled messages, reminders, token cleanup |
 
 ---

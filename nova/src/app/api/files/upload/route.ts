@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { withApi } from "@/server/security/api";
 import { prisma } from "@/server/db";
-import { putObject, deleteObject, randomObjectKey, detectFileFamily, scanFile, isValidExt } from "@/server/storage";
+import { putObject, deleteObject, randomObjectKey, detectFileFamily, scanFile, isValidExt, mimeForExtension } from "@/server/storage";
 import { audit } from "@/server/audit";
 
 /**
@@ -96,7 +96,9 @@ export const POST = withApi(
           ownerId: auth!.userId,
           storageKey: stored.key,
           name,
-          mimeType: file.type || guessMime(ext),
+          // Authoritative server-side MIME type derived from the validated
+          // extension, never the client-supplied File.type.
+          mimeType: mimeForExtension(ext),
           size: stored.size,
           checksum: stored.checksum,
           width,
@@ -115,17 +117,6 @@ export const POST = withApi(
   },
   { auth: true, rateLimit: "fileUpload", userRateLimit: "fileUpload" }
 );
-
-function guessMime(ext: string): string {
-  const map: Record<string, string> = {
-    jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif",
-    webp: "image/webp", avif: "image/avif", mp4: "video/mp4", webm: "video/webm",
-    mov: "video/quicktime", mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav",
-    m4a: "audio/mp4", opus: "audio/opus", pdf: "application/pdf", txt: "text/plain",
-    md: "text/markdown", csv: "text/csv", json: "application/json", zip: "application/zip",
-  };
-  return map[ext] ?? "application/octet-stream";
-}
 
 function imageDimensions(buf: Buffer): { width: number; height: number } | null {
   try {

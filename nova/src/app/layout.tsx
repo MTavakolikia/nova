@@ -2,10 +2,25 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Nova — Secure messaging with AI",
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"),
+  title: "Nova — Secure messaging with a consent-first AI assistant",
   description:
-    "Nova is a secure messenger with private chats, groups, channels and a deeply integrated AI assistant.",
-  robots: { index: false },
+    "Nova is a self-hosted realtime messenger with private chats, groups, channels, folders, media, Persian RTL and an opt-in AI assistant that never sends messages for you.",
+  applicationName: "Nova",
+  keywords: ["messenger", "realtime", "chat", "self-hosted", "AI assistant", "Persian", "RTL"],
+  openGraph: {
+    type: "website",
+    siteName: "Nova",
+    title: "Nova — Secure messaging with a consent-first AI assistant",
+    description:
+      "Private chats, groups, channels and media with an opt-in AI assistant. Self-hosted, auditable and RTL-ready.",
+  },
+  twitter: {
+    card: "summary",
+    title: "Nova — Secure messaging with a consent-first AI assistant",
+    description:
+      "Private chats, groups, channels and media with an opt-in AI assistant. Self-hosted, auditable and RTL-ready.",
+  },
 };
 
 export const viewport: Viewport = {

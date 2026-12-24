@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import { ZodError, type ZodType } from "zod";
 import { checkLimit, type RateLimitScope } from "./rate-limit";
 import { audit } from "@/server/audit";
@@ -12,6 +13,8 @@ import { audit } from "@/server/audit";
  *  - Global + scoped rate limiting.
  *  - Strict input validation via zod.
  *  - Uniform, non-leaking error responses (no stack traces, no internals).
+ *  - Correlation IDs (`x-request-id`) propagated to responses and logs.
+ *  - Structured request/error logs.
  *  - Structured audit logging for security-relevant outcomes.
  */
 
@@ -38,6 +41,7 @@ export interface ApiContext<TBody> {
   body: TBody;
   auth: AuthContext | null;
   ip: string;
+  requestId: string;
   /** Awaited dynamic route params (e.g. { id: "..." }). */
   params: Record<string, string>;
 }
@@ -139,6 +143,10 @@ export function clientIp(req: NextRequest): string {
   return ip ? ip.slice(0, 64) : "local";
 }
 
+function safeRequestId(value: string | null): string {
+  return value && /^[A-Za-z0-9._-]{8,80}$/.test(value) ? value : randomUUID();
+}
+
 export function withApi<TBody = undefined>(
   handler: Handler<TBody>,
   options: ApiOptions<TBody> = {}
@@ -146,14 +154,40 @@ export function withApi<TBody = undefined>(
   return async (req: NextRequest, routeCtx?: { params?: Promise<Record<string, string>> }): Promise<NextResponse> => {
     const ip = clientIp(req);
     const route = new URL(req.url).pathname;
+    const method = req.method.toUpperCase();
+    const requestId = safeRequestId(req.headers.get("x-request-id"));
+    const startedAt = Date.now();
+
+    const finish = (res: NextResponse, logLevel: "auto" | "info" | "warn" | "error" | "none" = "auto"): NextResponse => {
+      res.headers.set("x-request-id", requestId);
+      const durationMs = Date.now() - startedAt;
+      const status = res.status;
+      const shouldLog = logLevel !== "none" && (status >= 400 || method !== "GET");
+      if (shouldLog) {
+        const level = logLevel === "auto" ? (status >= 500 ? "error" : status >= 400 ? "warn" : "info") : logLevel;
+        const line = JSON.stringify({
+          ts: new Date().toISOString(),
+          level,
+          msg: "http_request",
+          requestId,
+          method,
+          route,
+          status,
+          durationMs,
+        });
+        if (level === "error") console.error(line);
+        else if (level === "warn") console.warn(line);
+        else console.log(line);
+      }
+      return res;
+    };
 
     try {
       // ---- CSRF: same-origin for mutations --------------------------------
-      const method = req.method.toUpperCase();
       if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
         const contentType = req.headers.get("content-type") ?? "";
         if (!contentType.includes("application/json") && !contentType.includes("multipart/form-data")) {
-          return jsonError(415, "unsupported_media_type", "Content-Type must be application/json or multipart/form-data");
+          return finish(jsonError(415, "unsupported_media_type", "Content-Type must be application/json or multipart/form-data"));
         }
         const origin = req.headers.get("origin");
         if (rejectedCrossSite(req) || (origin && !isSameOrigin(req, origin))) {
@@ -161,13 +195,14 @@ export function withApi<TBody = undefined>(
             ts: new Date().toISOString(),
             level: "warn",
             msg: "csrf_origin_rejected",
+            requestId,
             route,
             origin,
             host: req.headers.get("host"),
             xForwardedHost: req.headers.get("x-forwarded-host"),
             ip,
           }));
-          return jsonError(403, "csrf_origin_mismatch", "Cross-origin request rejected");
+          return finish(jsonError(403, "csrf_origin_mismatch", "Cross-origin request rejected"));
         }
         // Multipart uploads from same-site forms without an Origin header are
         // still protected by SameSite=Lax cookies + JSON requirement elsewhere.
@@ -176,18 +211,22 @@ export function withApi<TBody = undefined>(
       // ---- rate limiting ---------------------------------------------------
       const globalL = checkLimit("defaultApi", ip);
       if (!globalL.allowed) {
-        return NextResponse.json(
-          { error: { code: "rate_limited", message: "Too many requests" } },
-          { status: 429, headers: { "Retry-After": String(globalL.retryAfterSec) } }
+        return finish(
+          NextResponse.json(
+            { error: { code: "rate_limited", message: "Too many requests" } },
+            { status: 429, headers: { "Retry-After": String(globalL.retryAfterSec) } }
+          )
         );
       }
       if (options.rateLimit) {
         const l = checkLimit(options.rateLimit, `${ip}:${route}`);
         if (!l.allowed) {
           await audit(null, "RATE_LIMITED", { targetType: route, meta: { scope: options.rateLimit, ip } });
-          return NextResponse.json(
-            { error: { code: "rate_limited", message: "Too many requests" } },
-            { status: 429, headers: { "Retry-After": String(l.retryAfterSec) } }
+          return finish(
+            NextResponse.json(
+              { error: { code: "rate_limited", message: "Too many requests" } },
+              { status: 429, headers: { "Retry-After": String(l.retryAfterSec) } }
+            )
           );
         }
       }
@@ -204,9 +243,11 @@ export function withApi<TBody = undefined>(
         if (options.userRateLimit) {
           const l = checkLimit(options.userRateLimit, `${authCtx.userId}:${route}`);
           if (!l.allowed) {
-            return NextResponse.json(
-              { error: { code: "rate_limited", message: "Too many requests" } },
-              { status: 429, headers: { "Retry-After": String(l.retryAfterSec) } }
+            return finish(
+              NextResponse.json(
+                { error: { code: "rate_limited", message: "Too many requests" } },
+                { status: 429, headers: { "Retry-After": String(l.retryAfterSec) } }
+              )
             );
           }
         }
@@ -219,29 +260,37 @@ export function withApi<TBody = undefined>(
         try {
           raw = await req.json();
         } catch {
-          return jsonError(400, "invalid_json", "Request body must be valid JSON");
+          return finish(jsonError(400, "invalid_json", "Request body must be valid JSON"));
         }
         const parsed = options.body.safeParse(raw);
         if (!parsed.success) {
-          return jsonError(400, "validation_error", "Invalid request body", parsed.error.issues);
+          return finish(jsonError(400, "validation_error", "Invalid request body", parsed.error.issues));
         }
         body = parsed.data;
       }
 
-      return await handler({ req, body, auth: authCtx, ip, params: routeParams });
+      const result = await handler({ req, body, auth: authCtx, ip, requestId, params: routeParams });
+      return finish(result);
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status >= 500) {
-          await audit(null, "API_ERROR", { targetType: route, meta: { code: err.code } });
+          await audit(null, "API_ERROR", { targetType: route, meta: { code: err.code, requestId } });
         }
-        return jsonError(err.status, err.code, err.message, err.details);
+        return finish(jsonError(err.status, err.code, err.message, err.details));
       }
       if (err instanceof ZodError) {
-        return jsonError(400, "validation_error", "Invalid input", err.issues);
+        return finish(jsonError(400, "validation_error", "Invalid input", err.issues));
       }
-      // Unexpected: log server-side, return a generic message (never internals).
-      console.error(JSON.stringify({ ts: new Date().toISOString(), level: "error", msg: "unhandled_api_error", route, err: String(err instanceof Error ? err.stack : err) }));
-      return jsonError(500, "internal_error", "An unexpected error occurred");
+      // Unexpected: log server-side with correlation id, return generic message.
+      console.error(JSON.stringify({
+        ts: new Date().toISOString(),
+        level: "error",
+        msg: "unhandled_api_error",
+        requestId,
+        route,
+        err: String(err instanceof Error ? err.stack : err),
+      }));
+      return finish(jsonError(500, "internal_error", "An unexpected error occurred"));
     }
   };
 }

@@ -193,6 +193,12 @@ const server = createServer((req, res) => {
   handle(req, res, parse(req.url ?? "/", true));
 });
 
+// Bound slow clients and idle keep-alive sockets so a single misbehaving
+// connection cannot pin server resources indefinitely.
+server.headersTimeout = Number(process.env.HTTP_HEADERS_TIMEOUT_MS || 65_000);
+server.requestTimeout = Number(process.env.HTTP_REQUEST_TIMEOUT_MS || 120_000);
+server.keepAliveTimeout = Number(process.env.HTTP_KEEPALIVE_TIMEOUT_MS || 65_000);
+
 const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 
 server.on("upgrade", (req, socket, head) => {
@@ -221,6 +227,7 @@ const schedulerEnabled =
   cronSecret.length >= 16 &&
   !/change[_-]?me/i.test(cronSecret) &&
   process.env.ENABLE_INTERNAL_SCHEDULER !== "false";
+let schedulerTimer = null;
 if (schedulerEnabled) {
   const rawInterval = Number(process.env.SCHEDULER_INTERVAL_MS || 60_000);
   const interval = Number.isFinite(rawInterval)
@@ -228,7 +235,7 @@ if (schedulerEnabled) {
     : 60_000;
   let running = false;
   const tick = async () => {
-    if (running) return;
+    if (running || shuttingDown) return;
     running = true;
     try {
       const res = await fetch(`http://127.0.0.1:${port}/api/jobs/tick`, {
@@ -245,8 +252,54 @@ if (schedulerEnabled) {
       running = false;
     }
   };
-  const timer = setInterval(tick, interval);
-  timer.unref?.();
+  schedulerTimer = setInterval(tick, interval);
+  schedulerTimer.unref?.();
   setTimeout(tick, Math.min(interval, 5_000)).unref?.();
   log.info({ msg: "internal_scheduler_enabled", intervalMs: interval });
 }
+
+// ---- Graceful shutdown ------------------------------------------------------
+// Stop accepting new work, stop background jobs, close live sockets, and let
+// in-flight HTTP requests drain before forcing exit. Works for container
+// orchestrators (SIGTERM) and local Ctrl+C (SIGINT).
+let shuttingDown = false;
+let shutdownTimer = null;
+
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log.info({ msg: "shutdown_started", signal });
+  if (schedulerTimer) clearInterval(schedulerTimer);
+  const hub = attachHub();
+  const socketsClosed = hub.closeAll("server_shutdown");
+  const forceMs = Math.max(1000, Number(process.env.SHUTDOWN_TIMEOUT_MS || 10_000));
+  shutdownTimer = setTimeout(() => {
+    log.warn({ msg: "shutdown_forced", timeoutMs: forceMs });
+    process.exit(1);
+  }, forceMs);
+  shutdownTimer.unref?.();
+
+  await new Promise((resolve) => {
+    server.close(() => resolve(undefined));
+    // Also close idle keep-alive connections so server.close can complete.
+    server.closeIdleConnections?.();
+  });
+  try {
+    wss.close();
+  } catch { /* ignore */ }
+  // Give WebSocket close frames a brief moment to flush before process exit.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  if (shutdownTimer) clearTimeout(shutdownTimer);
+  log.info({ msg: "shutdown_complete", socketsClosed });
+  process.exit(0);
+}
+
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("uncaughtException", (err) => {
+  log.error({ msg: "uncaught_exception", err: String(err?.stack ?? err) });
+  void shutdown("uncaughtException");
+});
+process.on("unhandledRejection", (reason) => {
+  log.error({ msg: "unhandled_rejection", err: String(reason) });
+});

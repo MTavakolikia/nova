@@ -32,7 +32,7 @@ Browser (untrusted) ──HTTPS/WSS──▶ Edge/reverse proxy ──▶ Nova N
 | T8 | IDOR / BOLA | Central policy module (`src/server/policies/conversations.ts`); every conversation/message/file access re-checks membership server-side; unauthorized access returns **404** (no existence leak) — covered by security tests |
 | T9 | Privilege escalation | Role checks (`OWNER/ADMIN/MEMBER/SUBSCRIBER`) in policies; owner removal protected; role changes restricted to admins; every `/api/admin/**` route additionally requires an active `SUPER_ADMIN` via `assertSuperAdmin`; self-demotion and last-active-admin removal are blocked; tests cover both |
 | T10 | WS abuse (flooding, room manipulation, event injection) | Authenticated upgrade; membership-verified subscriptions; per-connection token bucket; payload size caps; connection cap per user; heartbeats kill half-open sockets |
-| T11 | Malicious uploads | Extension **and** magic-byte validation (mismatch → reject); unpredictable storage keys (user filenames never touch paths); path-traversal-resistant key resolution; 50 MB cap; private objects (downloads only through the authorized endpoint); malware-scan pipeline boundary; `nosniff` + `Content-Disposition` on download |
+| T11 | Malicious uploads | Extension allowlist **and** magic-byte validation (mismatch → reject); stored MIME type derived server-side from the validated extension (client `File.type` ignored); unpredictable storage keys (user filenames never touch paths); path-traversal-resistant key resolution; 50 MB cap; private objects (downloads only through the authorized endpoint); malware-scan pipeline boundary; `nosniff` + `Content-Disposition` on download |
 | T12 | Prompt injection (direct & indirect) | Conversation content enters provider context only via explicitly invoked tools; tool results wrapped in `<<<DATA>>>` markers; system prompt forbids following instructions inside data; tools can never perform irreversible actions |
 | T13 | AI tool authorization bypass | Tools re-verify membership server-side on every call; zod-validated args; executions audited with status; 20 s timeouts; test coverage for denied/invalid args |
 | T14 | Secret exposure | Provider keys and `SERVER_ENCRYPTION_KEY` only in server env; never logged, never serialized to clients; provider error scrubbing; `.env` git-ignored, `.env.example` placeholders only |
@@ -73,7 +73,7 @@ Browser (untrusted) ──HTTPS/WSS──▶ Edge/reverse proxy ──▶ Nova N
 
 ## 6. Logging policy
 
-Structured JSON logs (stdout) and the `AuditLog` table record: registration, login/login-failure/2FA-failure, logout, email verification, password reset, session revocation, 2FA changes, settings changes, conversation/member administration, super-admin user/content/report moderation actions, uploads, flagged files, AI settings/tool executions, reports, account deletion, rate-limit hits.
+Structured JSON logs (stdout) with per-request correlation IDs (`x-request-id`) and the `AuditLog` table record: registration, login/login-failure/2FA-failure, logout, email verification, password reset, session revocation, 2FA changes, settings changes, conversation/member administration, folder changes, bulk message actions, super-admin user/content/report moderation actions, uploads, flagged files, AI settings/tool executions, reports, account deletion, rate-limit hits.
 
 Explicitly never logged: passwords, session tokens, cookies, API keys, private message content, file contents.
 

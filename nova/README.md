@@ -1,68 +1,417 @@
 # Nova Messenger
 
-A production-oriented, Telegram-inspired web messenger with a deeply integrated AI assistant platform. Real-time messaging, private chats, groups, broadcast channels, secure file sharing, and a provider-agnostic AI layer — all behind server-side authorization.
+> A production-oriented, Telegram-inspired web messenger with a deeply integrated AI assistant platform.
+
+Nova combines real-time messaging (private chats, groups, channels, media sharing) with a provider-agnostic AI layer that can search, summarize, draft, and translate — always under explicit user consent and server-side authorization.
 
 > **Not affiliated with Telegram.** Nova is an independent product with its own branding, implementation, and infrastructure.
+
+---
+
+## Table of contents
+
+- [What Nova does](#what-nova-does)
+- [At a glance](#at-a-glance)
+- [How the system works](#how-the-system-works)
+- [Core flows (diagrams)](#core-flows-diagrams)
+- [Feature overview](#feature-overview)
+- [Project map](#project-map)
+- [Quick start](#quick-start)
+- [Scripts](#scripts)
+- [Environment variables](#environment-variables)
+- [Testing](#testing)
+- [Deployment](#deployment)
+- [Security model](#security-model)
+- [Documentation](#documentation)
+
+---
+
+## What Nova does
+
+Nova is a **single-origin full-stack application** written in TypeScript. It has three cooperating layers:
+
+1. **Web client** — Next.js App Router + React 19, Zustand for client state, TanStack Query for server state, a single shared WebSocket client for real-time events.
+2. **Server** — a custom Node.js HTTP server that serves both Next.js routes/APIs and the WebSocket hub on **one port** (`3000`), plus an in-process scheduler for background jobs.
+3. **Persistence & integrations** — Prisma + SQLite (dev) / PostgreSQL (production path), local or S3-compatible file storage, SMTP email, and pluggable AI provider adapters.
+
+Everything a user can do (send a message, join a group, call an AI tool) is **authorized server-side**. Clients never decide permissions; the server's policy layer is the single source of truth.
+
+---
+
+## At a glance
+
+| Aspect | Choice |
+| --- | --- |
+| Language | TypeScript (strict), Node.js ≥ 20 |
+| Frontend | Next.js 16 (App Router), React 19, Tailwind CSS v4, Radix UI, Framer Motion |
+| Real-time | Native `ws` hub (`server/ws/hub.mjs`) on the same port as HTTP |
+| API | Next.js route handlers wrapped by `withApi` (validation, rate limits, auth) |
+| Database | Prisma ORM; SQLite for local dev, PostgreSQL migration path for production |
+| Auth | Custom session auth: Argon2id, hashed opaque session tokens, optional TOTP 2FA |
+| AI | Provider adapters: built-in managed provider, OpenAI, OpenRouter, Gemini (OpenAI-compatible), Anthropic |
+| Storage | Local filesystem or S3-compatible object storage (SigV4) |
+| i18n | English + Persian (full RTL/LTR), cookie-persisted locale |
+| Testing | Vitest (unit/integration/security) + Playwright (E2E against production build) |
+
+---
+
+## How the system works
+
+### High-level architecture
+
+```mermaid
+flowchart TB
+    subgraph Client["Browser (single origin :3000)"]
+        UI["Next.js App Router UI<br/>React 19 components"]
+        Z["Zustand stores<br/>session · realtime · theme"]
+        TQ["TanStack Query<br/>server-state cache"]
+        WS["Shared WS client<br/>use-ws (backoff + jitter)"]
+        UI --> Z
+        UI --> TQ
+        UI <--> WS
+    end
+
+    subgraph Node["Custom Node server (server.js)"]
+        HTTP["HTTP handler<br/>Next.js pages + API routes"]
+        HUB["WebSocket hub<br/>/ws (rooms · presence · receipts)"]
+        CRON["In-process scheduler<br/>POST /api/jobs/tick"]
+        HTTP --- HUB
+        CRON --> HTTP
+    end
+
+    subgraph App["Application layers"]
+        API["API route handlers<br/>withApi: auth · zod · rate limit"]
+        SVC["Services<br/>messaging · conversations · AI chat"]
+        POL["Policies<br/>authorization decisions"]
+        AI["AI orchestrator + adapters<br/>zai · openai · anthropic · gemini"]
+        STOR["Storage driver<br/>local · s3"]
+        SEC["Security utilities<br/>crypto · audit · headers"]
+        API --> SVC
+        SVC --> POL
+        SVC --> AI
+        SVC --> STOR
+        SVC --> SEC
+    end
+
+    subgraph Data["Persistence & external"]
+        DB[("SQLite (dev) /<br/>PostgreSQL (prod)")]
+        FS[("Local uploads /<br/>S3 bucket")]
+        SMTP["SMTP"]
+        LLM["External AI providers"]
+    end
+
+    UI -- "HTTPS fetch" --> HTTP
+    WS -- "wss://" --> HUB
+    HTTP --> API
+    SVC --> DB
+    STOR --> FS
+    SEC --> SMTP
+    AI --> LLM
+```
+
+**Key property:** pages, REST APIs, and WebSocket all share **one port and one origin**. The browser derives `ws://`/`wss://` from the page protocol, so deployments behind TLS-terminating proxies need no extra configuration.
+
+### Request lifecycle (how an API call is handled)
+
+Every REST route goes through the same pipeline. Authorization is checked by policies, never by components or raw queries.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Browser
+    participant S as server.js
+    participant R as Route handler
+    participant M as withApi middleware
+    participant P as Policy layer
+    participant SV as Service
+    participant DB as Prisma / DB
+    participant WS as WS hub
+
+    C->>S: HTTPS request
+    S->>S: Stamp real client IP, size guard
+    S->>R: Next.js handler
+    R->>M: withApi(handler)
+    M->>M: Rate limit · JSON schema (zod) · Origin/CSRF check
+    M->>M: Resolve session cookie → hashed token lookup
+    M->>R: Authenticated context (userId, session)
+    R->>SV: Call service
+    SV->>P: canAccessConversation / canModerate / ...
+    P->>DB: Membership & role lookup
+    P-->>SV: Allowed / denied
+    SV->>DB: Transaction (write + seq allocation + audit)
+    SV-->>WS: Best-effort publish (message:new, receipts, ...)
+    SV-->>R: Result
+    R-->>C: JSON response (hardened headers)
+```
+
+### Real-time engine
+
+The WebSocket hub lives in `server/ws/hub.mjs` (plain ESM, outside Next's compiler).
+
+```mermaid
+flowchart LR
+    subgraph Auth["Connection auth"]
+        A1["Upgrade to /ws"] --> A2["Hash session cookie"]
+        A2 --> A3{"Session valid<br/>and not revoked?"}
+        A3 -- No --> A4["Close 4001 unauthorized"]
+        A3 -- Yes --> A5["Register user → Set&lt;WebSocket&gt;<br/>(multi-device)"]
+    end
+
+    subgraph Subscribe["Rooms"]
+        B1["Client: subscribe(conversationId)"] --> B2{"Server-side<br/>membership check"}
+        B2 -- Yes --> B3["Join room"]
+        B2 -- No --> B4["Ignore / deny"]
+    end
+
+    subgraph Events["Events"]
+        C1["Client → server:<br/>heartbeat · subscribe · typing<br/>read · delivered"]
+        C2["Server → client:<br/>message:new/updated/deleted<br/>reactions · receipts · presence<br/>typing · notification · conversation:updated"]
+    end
+
+    subgraph Delivery["Delivery semantics"]
+        D1["publishToUser<br/>(all devices of one user)"]
+        D2["publishToConversation<br/>(room subscribers)"]
+        D3["publishToMembers<br/>(DB member list → all devices)"]
+    end
+```
+
+**Important invariant:** the **database is the source of truth**; WebSocket delivery is an accelerator. Successful socket writes are never treated as proof of delivery. Explicit states are persisted:
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending : client sends
+    pending --> sent : persisted with global seq
+    sent --> delivered : recipient ACKs (MessageDeliveryReceipt)
+    delivered --> read : recipient sends read up-to-seq (MessageReadReceipt)
+    sent --> edited : edit (history in MessageEdit)
+    sent --> deleted : delete for everyone (deletedForAll)
+```
+
+- **Ordering:** server-allocated global `seq` inside the creation transaction → stable pagination and read-position tracking.
+- **Reconnect:** exponential backoff with jitter (1s → 30s cap), automatic room re-subscription, read-position catch-up.
+- **Scale-out path:** the hub is an in-process equivalent of Redis Pub/Sub; multi-instance deployments swap the publish functions to Redis without changing call sites.
+
+### AI orchestration
+
+The AI assistant is a first-class, guard-railed subsystem. It **never** has implicit access to messenger content.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as User
+    participant API as /api/ai/*
+    participant Chat as Chat orchestrator
+    participant Reg as Provider registry
+    participant P as External provider
+    participant Tool as Tool executor
+    participant PII as Policy (membership recheck)
+    participant DB as DB (AIConversation · AIMessage · AIUsage · AIExecution)
+
+    U->>API: Send prompt (conversation + model)
+    API->>API: Consent, quota, rate limit checks
+    API->>Chat: streamChat(...)
+    Chat->>DB: Persist user message
+    Chat->>Reg: Resolve adapter for selected model
+    Chat->>P: Stream request (AI-conversation context only)
+    loop Bounded tool loop (max 3 iterations)
+        P-->>Chat: tool_call (zod-validated args)
+        Chat->>Tool: Execute with 20s timeout
+        Tool->>PII: Re-verify caller membership/access
+        PII-->>Tool: Allowed / denied
+        Tool->>DB: Record AIExecution (status, duration)
+        Tool-->>Chat: Result wrapped as untrusted <<<DATA>>>
+        Chat->>P: Continue with tool result
+    end
+    P-->>Chat: Token stream
+    Chat-->>U: Streamed response (SSE)
+    Chat->>DB: Persist assistant message + AIUsage (tokens, cost)
+```
+
+**Provider adapters** (one interface: async generator of stream events):
+
+| Adapter | Covers | Notes |
+| --- | --- | --- |
+| `zai.ts` | Built-in managed provider | Works out of the box with no key; parses raw SSE, falls back to chunked completion |
+| `openai-compatible.ts` | OpenAI, OpenRouter, Gemini (OpenAI-compatible), custom base URL | Standard function-calling protocol |
+| `anthropic.ts` | Anthropic Messages API | `tool_use` / `tool_result` mapping |
+
+**Guard rails:**
+- Messenger context reaches the model **only** through explicitly invoked, zod-validated tools (`search_messages`, `summarize_conversation`, `draft_message`, `translate_message`, `create_reminder`, `search_files`). Each tool re-verifies the caller's membership server-side.
+- Tool executions are audited (`AIExecution`), time-bounded (20s), and cannot perform irreversible actions.
+- Tool/file content is wrapped in `<<<DATA>>>` markers and the system prompt instructs the model to treat it as untrusted (prompt-injection defense in depth).
+- External AI processing requires explicit user consent (`UserAISettings.providerConsent`); daily token quotas and retention windows are enforced.
+
+### Background jobs
+
+Next.js route handlers cannot own long-lived timers across restarts, so `server.js` calls `/api/jobs/tick` internally every 60s (when `CRON_SECRET` is set and the internal scheduler is enabled) or an external scheduler can call it.
+
+```mermaid
+flowchart LR
+    T["POST /api/jobs/tick<br/>Bearer CRON_SECRET"] --> S1["Publish due<br/>scheduled messages"]
+    T --> S2["Deliver due<br/>AI reminders<br/>to notifications"]
+    T --> S3["Expire stale<br/>verification tokens"]
+    T --> S4["Purge expired<br/>AI conversations<br/>per retention"]
+    S1 --> DB[("Database")]
+    S2 --> DB
+    S3 --> DB
+    S4 --> DB
+```
+
+### Authentication flow
+
+```mermaid
+flowchart TD
+    A["Register: email + password"] --> B["Argon2id hash<br/>(OWASP params)"]
+    B --> C["Create user + Saved Messages<br/>+ AI settings"]
+    C --> D["Send verification email<br/>(single-use hashed token)"]
+    D --> E["User verifies email"]
+    E --> F["Login: email + password"]
+    F --> G{"TOTP 2FA enabled?"}
+    G -- Yes --> H["Verify TOTP or recovery code"]
+    G -- No --> I["Create session"]
+    H --> I
+    I --> J["Rotate session token<br/>store SHA-256 hash only"]
+    J --> K["Set HttpOnly · SameSite · Secure cookie"]
+    K --> L["All API + WS requests<br/>authenticate via cookie"]
+```
+
+- Uniform error responses prevent user enumeration.
+- Sessions can be listed per device and revoked individually; password change revokes sessions.
+- TOTP secrets are AES-256-GCM encrypted at rest; recovery codes are hashed.
+
+### Data model
+
+```mermaid
+erDiagram
+    User ||--o{ Session : has
+    User ||--o{ ConversationMember : joins
+    User ||--o| TwoFactorSecret : secures
+    User ||--o{ Message : sends
+    User ||--o{ FileAsset : owns
+    User ||--o| UserAISettings : configures
+    User ||--o{ AIConversation : owns
+    User ||--o{ AIUsage : consumes
+    User ||--o{ AIExecution : triggers
+    User ||--o{ Notification : receives
+    User ||--o{ AuditLog : generates
+    User ||--o{ Report : files
+
+    Conversation ||--o{ ConversationMember : contains
+    Conversation ||--o{ Message : holds
+    Conversation ||--o{ GroupInvitation : shares
+
+    Message ||--o{ MessageAttachment : attaches
+    Message ||--o{ MessageReaction : reacts
+    Message ||--o{ MessageReadReceipt : readBy
+    Message ||--o{ MessageDeliveryReceipt : deliveredTo
+    Message ||--o{ MessageEdit : edited
+    Message }o--o| Message : repliesTo
+    Message }o--o| Message : forwardsFrom
+
+    FileAsset ||--o{ MessageAttachment : referencedBy
+
+    AIProvider ||--o{ AIModel : exposes
+    AIModel ||--o{ AIConversation : usedBy
+    AIConversation ||--o{ AIMessage : contains
+    AIConversation ||--o{ AIExecution : logs
+
+    User ||--o{ ChatFolder : organizes
+    ChatFolder ||--o{ ConversationMember : groups
+```
+
+Schema details live in [`prisma/schema.prisma`](prisma/schema.prisma). JSON-typed columns are stored as `String` on SQLite and always serialized through zod-validated helpers (ready to migrate to `Json` on PostgreSQL).
+
+### Project map
+
+```text
+nova/
+├─ server.js               Custom Node server: HTTP + WS + scheduler + super-admin bootstrap
+├─ server/ws/              WebSocket hub (plain ESM): auth, rooms, presence, fan-out
+├─ prisma/schema.prisma    Database schema (SQLite dev → PostgreSQL prod path)
+├─ src/
+│  ├─ app/
+│  │  ├─ (auth)/           Login, register, verify, reset, forgot password
+│  │  ├─ app/              Authenticated application shell (messenger + admin + settings)
+│  │  ├─ join/[token]/     Public group invite landing page
+│  │  └─ api/              REST endpoints (auth, conversations, messages, files, ai, admin, jobs, ...)
+│  ├─ features/            UI feature modules: auth, messaging, ai, contacts, settings, admin
+│  ├─ hooks/               Shared hooks (use-ws singleton, etc.)
+│  ├─ stores/              Zustand stores (session, realtime, theme)
+│  ├─ lib/                 i18n dictionaries, formatting, shared client utilities
+│  └─ server/
+│     ├─ auth/             Password hashing, sessions, tokens, 2FA
+│     ├─ policies/         Authorization source of truth
+│     ├─ services/         Business logic (messaging, conversations, AI chat)
+│     ├─ ai/providers/     Provider adapters + registry
+│     ├─ storage/          Local / S3 drivers
+│     ├─ security/         Rate limiting, crypto, API hardening
+│     └─ admin/            Admin console services
+├─ scripts/                Seed data, cross-platform command runner, E2E server launcher
+├─ tests/                  Unit, integration, security, and E2E suites
+└─ docs/                   Architecture, security, API, deployment, limitations
+```
 
 ---
 
 ## Feature overview
 
 **Authentication & accounts**
-- Email + password registration/login (Argon2id, OWASP parameters), uniform error responses (no user enumeration)
+- Email + password registration/login (Argon2id, OWASP parameters); uniform error responses (no user enumeration)
 - Email verification & password reset (single-use, hashed, expiring tokens)
 - Optional TOTP two-factor authentication with recovery codes (secrets AES-256-GCM encrypted at rest)
 - Session management: rotation on login, HttpOnly/SameSite/Secure cookies, hashed tokens, per-session revocation, device list
 - Profile, username, bio/status, avatar, account export, account deletion
 
 **Messaging**
-- Private conversations, groups (roles/permissions, invite links with expiry + usage limits, slow mode), broadcast channels (subscriber roles, view-count-ready)
-- Real-time delivery over WebSocket: presence, typing, delivered/read receipts, multi-device fan-out, reconnection with exponential backoff + jitter, heartbeats
-- Message lifecycle: `pending → sent → delivered → read` (explicit states, receipts persisted in DB), edit (with history), delete-for-everyone, reply, forward, pin, reactions, drafts, scheduled messages
-- Text, images, video, audio, documents; magic-byte signature validation; 50 MB cap; malware-scan pipeline boundary
-- Cursor pagination, global + in-conversation search, unread counters
+- Private conversations, groups (roles/permissions, invite links with expiry + usage limits, slow mode), broadcast channels (subscriber roles, view counts)
+- Real-time delivery over WebSocket: presence, typing, delivered/read receipts, multi-device fan-out, reconnect with exponential backoff + jitter, heartbeats
+- Message lifecycle: `pending → sent → delivered → read`, edit with history, delete-for-everyone, reply, forward, pin, reactions, drafts, scheduled messages; optimistic send with retry/dismiss rollback
+- Multi-select bulk delete/forward with bounded batches; chat folders (max 20 per user), pin/archive/mute, pinned-first sorting
+- Attachments: images, audio, documents and other allowlisted files; XHR upload progress/cancel/retry; image lightbox with zoom/download; magic-byte validation, server-derived MIME types, 50 MB cap, malware-scan pipeline boundary
+- Cursor pagination (50 messages/page) with load-older scroll anchoring and per-chat scroll restoration; global + in-conversation search; unread counters
 
 **AI assistant platform**
-- Streaming chat with a provider-agnostic adapter layer: built-in managed provider (works out of the box), OpenAI / OpenRouter / Google Gemini (OpenAI-compatible endpoints), Anthropic Messages API
-- Per-conversation model selection, usage + token tracking, daily quotas, cost estimation
-- Guard-railed tool calling: `search_messages`, `summarize_conversation`, `draft_message`, `translate_message`, `create_reminder`, `search_files` — zod-validated args, server-side membership re-verification, audit trail, timeouts, no irreversible actions
-- Prompt-injection defenses: provider context is strictly scoped to the AI conversation; tool results are wrapped as untrusted data; system prompt forbids following instructions embedded in data
+- Streaming chat across a provider-agnostic adapter layer (built-in managed provider works with no key; OpenAI / OpenRouter / Gemini / Anthropic supported)
+- Per-conversation model selection, token usage tracking, daily quotas, cost estimation, retention controls
+- Guard-railed tool calling: `search_messages`, `summarize_conversation`, `draft_message`, `translate_message`, `create_reminder`, `search_files`
 - Quick actions: rewrite, grammar, translate, summarize, tone, smart replies, explain code
+- Contextual per-message and composer AI actions show a preview and only insert/replace/append into the draft when the user chooses; AI never sends messages implicitly
+- Explicit consent before content is sent to external providers; prompt-injection defenses
 
 **Privacy & UX**
-- Privacy controls (last-seen, photo visibility, read receipts), blocking, reporting, in-app notifications, browser notifications (content hidden by default)
-- Dark/light themes, English + Persian with full RTL/LTR support, locale-aware formatting
-- Responsive desktop + mobile layouts, keyboard navigation, ARIA labeling
+- Privacy controls (last-seen, photo visibility, read receipts), blocking, reporting, in-app notifications
+- Truthful bilingual public landing page with embedded login and product preview
+- Dark/light/system themes with design tokens, English + Persian with full RTL/LTR support, locale-aware formatting
+- Responsive desktop/mobile three-panel workspace with mobile chat switching, keyboard navigation, skip link, accessible modal focus handling, reduced-motion support, and ARIA labeling
 
 **Super admin**
-- Env-provisioned super admin bootstrap with Argon2id password hashing and production fail-fast checks
-- Full admin console (visible only to `SUPER_ADMIN`): overview, users, conversations, messages, reports, audit log, AI/system usage
-- User lifecycle controls (create/edit/suspend/restore/delete, password reset, session revocation), content moderation, report triage, and immutable audit trails
+- Env-provisioned super admin bootstrap with Argon2id hashing and production fail-fast checks
+- Full admin console (`SUPER_ADMIN` only): overview, users, conversations, messages, reports, audit log, AI/system usage
+- User lifecycle controls (create/edit/suspend/restore/delete, password reset, session revocation), content moderation, report triage, immutable audit trail
 - Server-side `SUPER_ADMIN` authorization on every admin API; admin mutations are rate-limited and audited
 
 ---
 
-## Quick start (local)
+## Quick start
 
 ```bash
-# 1. Install
+# 1. Install dependencies
 npm install
 
-# 2. Configure
-cp .env.example .env          # then edit (generate SERVER_ENCRYPTION_KEY!)
-# openssl rand -hex 32
+# 2. Configure environment
+cp .env.example .env          # then edit — generate SERVER_ENCRYPTION_KEY: openssl rand -hex 32
 
-# 3. Database (SQLite for local dev — see docs/deployment.md for PostgreSQL)
+# 3. Create the database (SQLite locally; see docs/deployment.md for PostgreSQL)
 npm run db:push
 
 # 4. Seed demo data (optional)
-npm run db:seed               # alice@nova.demo / bob@nova.demo / carol@nova.demo (NovaDemo!2026x)
+npm run db:seed               # alice@nova.demo / bob@nova.demo / carol@nova.demo — password: NovaDemo!2026x
 
 # 5. Run
-npm run dev                   # http://localhost:3000 — app + WebSocket on one port
+npm run dev                   # http://localhost:3000 — pages + REST API + WebSocket (/ws) on one port
 ```
 
-The dev server exposes **everything on port 3000**: pages, REST APIs, and the WebSocket endpoint at `/ws` (single origin; the client derives `ws://`/`wss://` from the page protocol).
+---
 
 ## Scripts
 
@@ -72,31 +421,25 @@ The dev server exposes **everything on port 3000**: pages, REST APIs, and the We
 | `npm run build` / `npm start` | Production build / serve |
 | `npm run typecheck` | TypeScript strict check |
 | `npm run lint` | ESLint (flat config) |
-| `npm test` | Vitest unit + integration + security suites |
+| `npm test` | Vitest unit, integration, and security suites |
 | `npm run test:e2e` | Playwright end-to-end suite (needs built app + Google Chrome) |
 | `npm run db:push` / `db:migrate` / `db:deploy` | Schema sync / dev migrations / production migrations |
 | `npm run db:seed` | Demo data (idempotent) |
+
+---
 
 ## Environment variables
 
 All variables are documented with examples in [`.env.example`](.env.example). Highlights:
 
 - **Required:** `DATABASE_URL`, `SERVER_ENCRYPTION_KEY` (32+ bytes)
-- **Super admin (required in production):** `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_USERNAME`, `SUPER_ADMIN_PASSWORD` (12-128 chars) provision or promote the super admin on server startup; `SUPER_ADMIN_NAME` is optional. The password is Argon2id-hashed at rest and a changed password revokes existing sessions.
+- **Super admin (required in production):** `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_USERNAME`, `SUPER_ADMIN_PASSWORD` (12–128 chars) provision or promote the super admin on startup; `SUPER_ADMIN_NAME` is optional. The password is Argon2id-hashed at rest, and changing it revokes existing sessions.
 - **AI providers (optional):** the built-in managed provider needs no key; set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` to enable more. Keys are server-side only and never reach the browser bundle or logs.
 - **Storage (optional):** `STORAGE_DRIVER=local` (default) or `s3` (S3-compatible driver with SigV4 signing; see `docs/deployment.md`)
-- **Email (optional locally):** real SMTP via nodemailer when `SMTP_HOST` is set; without it the dev transport prints verification/reset links to the server log — development only (production refuses fake delivery)
-- **Cron:** set `CRON_SECRET` (16+ chars, required in production) so the background-job endpoint (`POST /api/jobs/tick`) can be called; `server.js` runs it in-process every minute unless `ENABLE_INTERNAL_SCHEDULER=false`
+- **Email (optional locally):** real SMTP via nodemailer when `SMTP_HOST` is set; without it, the dev transport prints verification/reset links to the server log — development only (production refuses fake delivery)
+- **Cron:** `CRON_SECRET` (16+ chars, required in production) authorizes `POST /api/jobs/tick`. `server.js` runs it in-process every minute unless `ENABLE_INTERNAL_SCHEDULER=false`.
 
-## Documentation
-
-| Document | Contents |
-| --- | --- |
-| [docs/architecture.md](docs/architecture.md) | System design, layers, real-time engine, AI orchestration, database schema rationale |
-| [docs/security.md](docs/security.md) | Threat model, security controls per OWASP areas, E2EE status (honest), AI security |
-| [docs/api.md](docs/api.md) | REST + WebSocket API contracts |
-| [docs/deployment.md](docs/deployment.md) | Local dev, Docker, VPS, managed hosting, PostgreSQL migration path, backups |
-| [docs/limitations.md](docs/limitations.md) | Known limitations and unimplemented areas, stated honestly |
+---
 
 ## Testing
 
@@ -112,16 +455,63 @@ The security suite covers IDOR/BOLA, unauthorized conversation access, cross-use
 
 ### End-to-end tests
 
-The Playwright suite lives in `tests/e2e/` and runs against the production build (`npm run build` first). It uses the locally installed Google Chrome (`channel: "chrome"` in `playwright.config.ts`), so no Playwright browser download is required.
+The Playwright suite lives in `tests/e2e/` and runs against the production build. Local runs use the locally installed Google Chrome (`channel: "chrome"` in `playwright.config.ts`), so no browser download is required; CI sets `PLAYWRIGHT_CHANNEL=chromium` and installs Playwright's bundled Chromium.
 
 `tests/e2e/start-server.mjs` starts the production server on an isolated port (`3105` by default, override with `E2E_PORT`) with:
 
 - a temporary copy of the SQLite database in `.e2e-tmp/` and an isolated uploads directory, so `db/custom.db` and real uploads are never mutated;
-- an in-process SMTP sink that captures verification, password-reset and invite emails to `.e2e-tmp/emails.jsonl`;
-- a mock OpenAI-compatible streaming upstream, so AI chat streaming and stop-generation are tested without external credentials or network calls.
+- an in-process SMTP sink capturing verification, password-reset, and invite emails to `.e2e-tmp/emails.jsonl`;
+- a mock OpenAI-compatible streaming upstream so AI streaming and stop-generation are tested without external credentials or network calls.
 
-Coverage spans authentication/2FA/password reset, messaging lifecycle (attachments, drafts, scheduling, search, archive, members, invites, reports), real-time presence/typing/receipts/websocket authorization, invite joins, settings/data export/account deletion, AI streaming/consent/history controls, Persian RTL/localization, themes and mobile layout. Run a single spec with `node scripts/run.mjs npx playwright test tests/e2e/auth.spec.ts`.
+Coverage spans auth/2FA/password reset, messaging lifecycle (attachments, drafts, scheduling, search, archive, members, invites, reports), real-time presence/typing/receipts/WebSocket authorization, invite joins, settings/data export/account deletion, AI streaming/consent/history controls, Persian RTL/localization, themes, mobile layout, and dedicated specs for the truthful landing page, chat folders, multi-select bulk delete, image lightbox, and contextual AI previews without implicit sending. Run a single spec with `node scripts/run.mjs npx playwright test tests/e2e/auth.spec.ts`.
+
+---
 
 ## Deployment
 
-Docker and Docker Compose files are provided (`Dockerfile`, `docker-compose.yml`) together with an nginx reverse-proxy configuration (`infrastructure/nginx/`) and a GitHub Actions CI pipeline (`.github/workflows/ci.yml`). The Compose stack runs the app (SQLite on a persistent volume, migrations applied on start) behind nginx with optional SMTP/S3 via `.env`. Full instructions — including the PostgreSQL migration path for production — are in [docs/deployment.md](docs/deployment.md).
+```mermaid
+flowchart LR
+    U["Users"] --> N["nginx reverse proxy<br/>TLS termination"]
+    N --> A["Nova app container<br/>Node :3000 (HTTP + WS)"]
+    A --> V[("Persistent volume<br/>SQLite + uploads")]
+    A -. optional .-> S3[("S3-compatible storage")]
+    A -. optional .-> SMTP["SMTP provider"]
+    A -. optional .-> LLM["AI providers"]
+```
+
+Docker and Docker Compose files (`Dockerfile`, `docker-compose.yml`) plus an nginx reverse-proxy configuration (`infrastructure/nginx/`) and a GitHub Actions CI pipeline (`.github/workflows/ci.yml`) are included. Full instructions — including the PostgreSQL migration path for production — are in [docs/deployment.md](docs/deployment.md).
+
+---
+
+## Security model
+
+```mermaid
+flowchart TB
+    P["Request"] --> RL["Rate limiting<br/>per IP / per user / per conn"]
+    RL --> CT["Content-type & size validation"]
+    CT --> CS["CSRF origin enforcement"]
+    CS --> AU["Session authentication<br/>(hashed cookie token)"]
+    AU --> POL["Policy check<br/>(membership · role · ownership)"]
+    POL --> ZOD["Input validation (zod)"]
+    ZOD --> SVC["Business logic"]
+    SVC --> AUD["Audit log"]
+    SVC --> HDR["Hardened response headers<br/>CSP · HSTS · nosniff · ..."]
+```
+
+- All authorization decisions live in `src/server/policies/*`.
+- No E2EE is claimed; `EncryptionIdentity`/`DeviceKey` tables are reserved for a future subsystem and are not used. See [docs/security.md](docs/security.md).
+
+---
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [docs/architecture.md](docs/architecture.md) | System design, layers, real-time engine, AI orchestration, schema rationale |
+| [docs/architecture-decisions.md](docs/architecture-decisions.md) | ADRs: single-origin server, auth, state split, AI guardrails, accessibility, SEO, dependency posture |
+| [docs/product-roadmap.md](docs/product-roadmap.md) | Shipped themes, next follow-ups (virtualization, visual regression, Prisma 7), later scale-out items, explicit non-claims |
+| [docs/implementation-status.md](docs/implementation-status.md) | Verified test/build/migration results, feature status matrix, known debt and limitations |
+| [docs/security.md](docs/security.md) | Threat model, controls per OWASP area, honest E2EE status, AI security |
+| [docs/api.md](docs/api.md) | REST + WebSocket API contracts |
+| [docs/deployment.md](docs/deployment.md) | Local dev, Docker, VPS, managed hosting, PostgreSQL migration, backups |
+| [docs/limitations.md](docs/limitations.md) | Known limitations and unimplemented areas, stated honestly |

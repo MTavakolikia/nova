@@ -49,6 +49,25 @@ export function isValidExt(ext: string): boolean {
   return ALLOWED_EXTS.has(ext.toLowerCase());
 }
 
+/**
+ * Authoritative MIME lookup by validated extension. Client-provided
+ * `File.type` is never trusted for storage/content-type decisions: a browser
+ * can claim `text/html` for a PNG or vice versa.
+ */
+export function mimeForExtension(ext: string): string {
+  const map: Record<string, string> = {
+    jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif",
+    webp: "image/webp", avif: "image/avif", mp4: "video/mp4", webm: "video/webm",
+    mov: "video/quicktime", mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav",
+    m4a: "audio/mp4", opus: "audio/opus", pdf: "application/pdf", txt: "text/plain",
+    md: "text/markdown", csv: "text/csv", json: "application/json", zip: "application/zip",
+    doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  };
+  return map[ext.toLowerCase()] ?? "application/octet-stream";
+}
+
 export async function putObject(data: Buffer, key: string): Promise<StoredObject> {
   const env = getEnv();
   if (data.length > MAX_FILE_BYTES) {

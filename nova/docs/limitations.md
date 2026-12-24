@@ -28,7 +28,7 @@ Stated honestly, as required by the project's own engineering rules. Everything 
 
 12. **Search on SQLite.** Message search uses `LIKE` (case-insensitive for ASCII). Persian text search works but without stemming/normalization; PostgreSQL `tsvector` is the documented production path.
 
-13. **Message list virtualization.** Cursor pagination bounds memory, but the DOM renders the loaded window (~60 messages) without a virtualization library — fine for the target scale, a future optimization at scale.
+13. **Message list virtualization.** Cursor pagination bounds memory, but the DOM renders the loaded window (50 messages per page) without a virtualization library — fine for the target scale, a future optimization at scale. Folders (max 20), pinned/archived chats, multi-select bulk delete/forward, upload progress/cancel/retry, image lightbox zoom/download, and contextual AI previews with explicit insertion are implemented (`docs/implementation-status.md`).
 
 14. **Group E2EE/MLS, calling quality metrics, group call UI** — same as (1)/(2).
 

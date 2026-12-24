@@ -1,14 +1,21 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient, UseQueryResult } from "@tanstack/react-query";
-import { api } from "@/lib/api";
-import { useEffect, useRef, useState } from "react";
+import { api, uploadWithProgress } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getWs } from "@/hooks/use-ws";
 import { useWsEvents } from "@/hooks/use-ws";
 
 // ---------------------------------------------------------------------------
 // Types (mirror the serialized API payloads)
 // ---------------------------------------------------------------------------
+
+export interface ChatFolder {
+  id: string;
+  name: string;
+  emoji: string;
+  orderIdx: number;
+}
 
 export interface ChatSummary {
   id: string;
@@ -21,6 +28,7 @@ export interface ChatSummary {
   muted: boolean;
   archived: boolean;
   pinned: boolean;
+  folderId?: string | null;
   memberCount: number;
   unreadCount: number;
   lastReadSeq: number;
@@ -28,6 +36,18 @@ export interface ChatSummary {
   lastMessage: { id: string; snippet: string; senderName: string | null } | null;
   pinnedMessage: { id: string; snippet: string } | null;
 }
+
+export type ChatAttachment = {
+  id: string;
+  fileId: string;
+  kind: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  width: number | null;
+  height: number | null;
+  duration: number | null;
+};
 
 export interface ChatMessage {
   id: string;
@@ -42,7 +62,7 @@ export interface ChatMessage {
   editedAt: string | null;
   deletedAt: string | null;
   sender: { id: string; displayName: string; username: string; avatarFileId: string | null } | null;
-  attachments: Array<{ id: string; fileId: string; kind: string; name: string; size: number; mimeType: string; width: number | null; height: number | null; duration: number | null }>;
+  attachments: ChatAttachment[];
   reactions: Array<{ emoji: string; count: number; userIds: string[] }>;
   replyPreview: { id: string; senderName: string; snippet: string } | null;
   state: "sent" | "delivered" | "read" | "failed";
@@ -59,7 +79,7 @@ export interface ConversationDetail {
     avatarFileId: string | null;
     settings: { slowModeSeconds?: number };
   };
-  me: { role: string; muted: boolean; archived: boolean; pinned: boolean; lastReadSeq: number };
+  me: { role: string; muted: boolean; archived: boolean; pinned: boolean; folderId?: string | null; lastReadSeq: number };
   members: Array<{ id: string; role: string; joinedAt: string; user: { id: string; displayName: string; username: string; avatarFileId: string | null; statusText: string } }>;
 }
 
@@ -75,6 +95,35 @@ export function useConversations(filter: string): UseQueryResult<{ conversations
   });
 }
 
+export function useFolders() {
+  return useQuery({
+    queryKey: ["folders"],
+    queryFn: () => api.get<{ folders: ChatFolder[] }>("/api/folders"),
+  });
+}
+
+export function useCreateFolder() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { name: string; emoji?: string }) =>
+      api.post<{ folder: ChatFolder }>("/api/folders", input),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["folders"] });
+    },
+  });
+}
+
+export function useDeleteFolder() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete<{ ok: boolean }>(`/api/folders/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["folders"] });
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    },
+  });
+}
+
 export function useConversationDetail(id: string | null): UseQueryResult<ConversationDetail> {
   return useQuery({
     queryKey: ["conversation", id],
@@ -83,15 +132,43 @@ export function useConversationDetail(id: string | null): UseQueryResult<Convers
   });
 }
 
+type MessagesPage = { messages: ChatMessage[]; hasMore: boolean };
+
 export function useMessages(conversationId: string | null) {
+  const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["messages", conversationId],
-    queryFn: () => api.get<{ messages: ChatMessage[]; hasMore: boolean }>(`/api/conversations/${conversationId}/messages?limit=60`),
+    queryFn: () => api.get<MessagesPage>(`/api/conversations/${conversationId}/messages?limit=60`),
     enabled: Boolean(conversationId),
   });
+  const [loadingOlder, setLoadingOlder] = useState(false);
+
+  /** Prepend an older cursor page while preserving the current query cache. */
+  const loadOlder = useCallback(async () => {
+    if (!conversationId || loadingOlder) return;
+    const cached = queryClient.getQueryData<MessagesPage>(["messages", conversationId]);
+    if (!cached || !cached.hasMore || cached.messages.length === 0) return;
+    const oldestSeq = cached.messages[0]!.seq;
+    setLoadingOlder(true);
+    try {
+      const page = await api.get<MessagesPage>(
+        `/api/conversations/${conversationId}/messages?before=${oldestSeq}&limit=50`
+      );
+      queryClient.setQueryData<MessagesPage>(["messages", conversationId], (old) => {
+        const base = old ?? cached;
+        const seen = new Set(base.messages.map((m) => m.id));
+        const prepend = page.messages.filter((m) => !seen.has(m.id));
+        return {
+          messages: [...prepend, ...base.messages].sort((a, b) => a.seq - b.seq),
+          hasMore: page.hasMore,
+        };
+      });
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [conversationId, loadingOlder, queryClient]);
 
   // Live updates via WS
-  const queryClient = useQueryClient();
   useWsEvents((event) => {
     const type = event["type"];
     const eventConv = event["conversationId"] as string | undefined;
@@ -103,7 +180,7 @@ export function useMessages(conversationId: string | null) {
     if (!conversationId) return;
     if (type === "message:new" && eventConv === conversationId) {
       const message = event["message"] as ChatMessage;
-      queryClient.setQueryData<{ messages: ChatMessage[]; hasMore: boolean }>(["messages", conversationId], (old) => {
+      queryClient.setQueryData<MessagesPage>(["messages", conversationId], (old) => {
         if (!old) return { messages: [message], hasMore: false };
         if (old.messages.some((m) => m.id === message.id)) return old;
         return { ...old, messages: [...old.messages, message] };
@@ -121,7 +198,7 @@ export function useMessages(conversationId: string | null) {
     }
   });
 
-  return query;
+  return { ...query, loadOlder, loadingOlder };
 }
 
 /**
@@ -253,5 +330,18 @@ export function useAiMessages(conversationId: string | null) {
 /** Upload an attachment and return the file asset metadata. */
 export async function uploadFile(file: File): Promise<{ id: string; name: string; mimeType: string; size: number }> {
   const res = await api.upload<{ file: { id: string; name: string; mimeType: string; size: number } }>("/api/files/upload", file);
+  return res.file;
+}
+
+/** Upload with progress events and abort support. */
+export async function uploadFileWithProgress(
+  file: File,
+  options: { onProgress?: (percent: number) => void; signal?: AbortSignal } = {}
+): Promise<{ id: string; name: string; mimeType: string; size: number }> {
+  const res = await uploadWithProgress<{ file: { id: string; name: string; mimeType: string; size: number } }>(
+    "/api/files/upload",
+    file,
+    options
+  );
   return res.file;
 }

@@ -59,7 +59,8 @@ test.describe("messaging", () => {
     // Send a plain message.
     await sendChatMessage(page, "first message");
     await expect(bubble(page, "first message")).toBeVisible();
-    expect((await db.message.findMany({ where: { senderId: me.id } })).length).toBe(1);
+    // Sending is optimistic: the bubble is visible before persistence, so poll the DB.
+    await expect.poll(async () => db.message.count({ where: { senderId: me.id } }), { timeout: 5000 }).toBe(1);
 
     // Edit the message.
     const first = bubble(page, "first message");

@@ -15,7 +15,9 @@ const csp = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' blob: data: https:",
+  // No external image hosts are used; avatars and attachments are served from
+  // /api/files on the same origin, so `https:` is unnecessary in img-src.
+  "img-src 'self' blob: data:",
   "media-src 'self' blob: data:",
   "font-src 'self' data:",
   "connect-src 'self' ws: wss:",

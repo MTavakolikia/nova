@@ -61,7 +61,7 @@ export function Workspace() {
     if (event["type"] === "hello") setWsConnected(true);
     if (event["type"] === "ws:closed") setWsConnected(false);
     if (event["type"] === "notification") {
-      const n = event["notification"] as { title?: string; body?: string } | undefined;
+      const n = event["notification"] as { title?: string; body?: string; conversationId?: string } | undefined;
       if (n && "Notification" in window && Notification.permission === "granted" && document.hidden) {
         new Notification(n.title ?? "Nova", { body: n.body ?? "" });
       }
@@ -86,9 +86,16 @@ export function Workspace() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <div className="flex h-screen overflow-hidden bg-app text-main">
+      <div className="workspace-shell flex h-dvh overflow-hidden bg-app text-main">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:absolute focus:start-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-accent focus:px-3 focus:py-2 focus:text-sm focus:text-white"
+        >
+          {t(locale, "skipToContent")}
+        </a>
+
         {/* Desktop sidebar */}
-        <aside className="hidden md:flex">
+        <aside className="hidden shrink-0 md:flex">
           <Sidebar
             section={section}
             onSection={(s) => {
@@ -104,7 +111,11 @@ export function Workspace() {
         </aside>
 
         {/* Chat list */}
-        <div className={`${mobileView === "chat" ? "hidden md:flex" : "flex"} w-full md:w-[320px] shrink-0 flex-col border-e border-app`}>
+        <div
+          className={`${
+            mobileView === "chat" ? "hidden md:flex" : "flex"
+          } w-full shrink-0 flex-col border-e border-app bg-app md:w-[320px] lg:w-[340px]`}
+        >
           <ChatList
             section={section}
             activeChat={activeChat}
@@ -119,13 +130,25 @@ export function Workspace() {
         </div>
 
         {/* Conversation / section content */}
-        <main className={`${mobileView === "list" ? "hidden md:flex" : "flex"} flex-1 flex-col`}>
-          {section === "admin" && <AdminPanel onBack={() => { setSection("all"); setMobileView("list"); }} />}
+        <main
+          id="main-content"
+          className={`${
+            mobileView === "list" ? "hidden md:flex" : "flex"
+          } chat-canvas min-w-0 flex-1 flex-col`}
+        >
+          {section === "admin" && (
+            <AdminPanel
+              onBack={() => {
+                setSection("all");
+                setMobileView("list");
+              }}
+            />
+          )}
           {section === "settings" ? (
             <SettingsPanel />
           ) : section === "admin" ? null : section === "calls" ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-secondary text-secondary">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-app bg-secondary text-secondary">
                 <PhoneOff className="h-7 w-7" />
               </div>
               <h2 className="text-base font-semibold text-main">{t(locale, "calls")}</h2>

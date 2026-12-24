@@ -147,10 +147,21 @@ Set `STORAGE_DRIVER=s3` plus `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS
 
 ## 11. Health & monitoring
 
-- `GET /api/health` — DB reachability + WS hub stats (safe for load balancers).
-- Structured JSON logs on stdout — ship to your aggregator.
+- `GET /api/health` — DB reachability + WS hub stats (safe for load balancers/LB health checks).
+- `GET /api/health/live` — process liveness; never touches dependencies; safe for orchestrator liveness probes.
+- `GET /api/health/ready` — database readiness; returns `503` (`not_ready`) when the DB is unreachable; safe for readiness gates. All health responses set `cache-control: no-store`.
+- Structured JSON logs on stdout with `x-request-id` correlation IDs — ship to your aggregator.
 - `AuditLog` table — security event trail (query by `action`/`userId`).
+- Graceful shutdown closes WebSocket clients, stops accepting connections, drains within a timeout, and disconnects Prisma on `SIGTERM`/`SIGINT`.
 
 ## 12. CI/CD
 
-`.github/workflows/ci.yml` runs on every push/PR: install → typecheck → lint → unit/integration/security tests (isolated SQLite test DB) → production build, plus a Docker build on `main`. Extend with Docker image publishing and environment promotion as needed.
+`.github/workflows/ci.yml` runs on every push/PR:
+
+- **quality** — install → Prisma generate → schema/migration validation (`prisma validate`, fresh `migrate deploy`, `migrate diff --exit-code`) → strict typecheck → lint → unit/integration/security tests (isolated SQLite test DB) → production build.
+- **e2e** — production build with Playwright Chromium (`PLAYWRIGHT_CHANNEL=chromium`) and the full E2E suite on an isolated port/database.
+- **lighthouse** — production build and Lighthouse CI against the public landing page at `http://localhost:3100/` with the budgets in `nova/lighthouserc.json` (Performance ≥ 0.90, Accessibility ≥ 0.95, Best Practices ≥ 0.95, SEO ≥ 0.90).
+- **audit** — production dependency audit (fails on critical; prints high advisories for triage).
+- **docker** — container image build on `main`.
+
+Extend with Docker image publishing, staging deployment, and environment promotion as needed.

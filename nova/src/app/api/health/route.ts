@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/server/db";
 import { getHub } from "@/server/realtime";
 
-/** GET /api/health — liveness/readiness probe (no auth; no sensitive data). */
+/**
+ * GET /api/health — liveness/readiness probe (no auth; no sensitive data).
+ * Returns 503 when the database is unreachable. Realtime reports `starting`
+ * until the WS hub is attached; that alone does not fail readiness.
+ */
 export async function GET() {
   const checks: Record<string, string> = {};
   let healthy = true;
@@ -21,9 +25,10 @@ export async function GET() {
       status: healthy ? "ok" : "degraded",
       checks,
       realtime: hub?.stats() ?? null,
-      version: "1.0.0",
+      version: process.env.npm_package_version ?? "1.0.0",
+      uptimeSec: Math.floor(process.uptime()),
       time: new Date().toISOString(),
     },
-    { status: healthy ? 200 : 503 }
+    { status: healthy ? 200 : 503, headers: { "cache-control": "no-store" } }
   );
 }

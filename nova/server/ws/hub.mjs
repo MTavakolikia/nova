@@ -503,6 +503,18 @@ class Hub {
   onlineUserIds() {
     return [...this.byUser.keys()];
   }
+
+  /** Close every connection during graceful shutdown. */
+  closeAll(reason = "server_shutdown") {
+    let closed = 0;
+    for (const ws of [...this.bySocket.keys()]) {
+      try {
+        ws.close(1001, reason);
+      } catch { /* ignore */ }
+      closed++;
+    }
+    return closed;
+  }
 }
 
 // ---- global singleton + upgrade auth ------------------------------------------------

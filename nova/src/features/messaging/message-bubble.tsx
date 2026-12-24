@@ -1,12 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { Check, CheckCheck, Clock, AlertCircle, Copy, Pencil, Pin, PinOff, Reply, Trash2, Forward, SmilePlus, Flag, Users, Bookmark, Radio } from "lucide-react";
+import {
+  Check, CheckCheck, Clock, AlertCircle, Copy, Pencil, Pin, PinOff, Reply, Trash2,
+  Forward, SmilePlus, Flag, RotateCcw, Sparkles, X,
+} from "lucide-react";
 import { useSessionStore } from "@/stores/session-store";
 import { t, formatDateTime } from "@/lib/i18n";
 import { initialsOf, avatarGradient, cn, formatBytes, formatDuration, truncate } from "@/lib/utils";
 import { fileUrl } from "@/lib/api";
-import type { ChatMessage } from "@/hooks/use-app-data";
+import type { ChatAttachment, ChatMessage } from "@/hooks/use-app-data";
 
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉"];
 
@@ -21,6 +24,14 @@ export function MessageBubble({
   onPin,
   onForward,
   onReport,
+  onOpenImage,
+  onAiAction,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
+  deliveryStatus,
+  onRetry,
+  onDismissFailed,
 }: {
   message: ChatMessage;
   isOwn: boolean;
@@ -32,12 +43,20 @@ export function MessageBubble({
   onPin: () => void;
   onForward: () => void;
   onReport: () => void;
+  onOpenImage: (attachment: ChatAttachment) => void;
+  onAiAction: () => void;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: () => void;
+  deliveryStatus?: "sending" | "failed";
+  onRetry?: () => void;
+  onDismissFailed?: () => void;
 }) {
   const locale = useSessionStore((s) => s.locale);
   const meId = useSessionStore((s) => s.user?.id);
-  const [showActions, setShowActions] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const mine = meId === m.sender?.id;
+  const isPending = m.id.startsWith("tmp-");
 
   if (m.deletedAt || m.type === "SYSTEM") {
     return (
@@ -47,8 +66,12 @@ export function MessageBubble({
     );
   }
 
+  const failed = deliveryStatus === "failed" || m.state === "failed";
+
   const stateIcon =
-    m.state === "read" ? (
+    deliveryStatus === "sending" ? (
+      <Clock className="h-3.5 w-3.5 text-secondary" aria-label={t(locale, "pending")} />
+    ) : m.state === "read" ? (
       <CheckCheck className="h-3.5 w-3.5 text-accent" />
     ) : m.state === "delivered" ? (
       <CheckCheck className="h-3.5 w-3.5 text-secondary" />
@@ -62,13 +85,26 @@ export function MessageBubble({
 
   return (
     <div
-      className={cn("group my-1 flex items-end gap-2", mine ? "justify-end" : "justify-start")}
-      onMouseEnter={() => setShowActions(true)}
-      onMouseLeave={() => {
-        setShowActions(false);
-        setPickerOpen(false);
-      }}
+      className={cn(
+        "group my-1 flex items-end gap-2",
+        mine ? "justify-end" : "justify-start",
+        selected && "rounded-2xl bg-accent/5"
+      )}
+      data-message-id={m.id}
+      onMouseLeave={() => setPickerOpen(false)}
     >
+      {selectable && (
+        <label className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center self-center rounded-lg border border-app bg-app">
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={() => onToggleSelect?.()}
+            aria-label={`${t(locale, "selectMessages")}: ${truncate(m.content || m.type, 40)}`}
+            className="h-4 w-4 accent-[var(--accent)]"
+          />
+        </label>
+      )}
+
       {!mine && (
         <div className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-semibold text-white", avatarGradient(m.sender?.id ?? m.id))}>
           {initialsOf(m.sender?.displayName ?? "?")}
@@ -76,11 +112,14 @@ export function MessageBubble({
       )}
 
       <div className="relative max-w-[75%]">
-        {/* Hover actions */}
-        {showActions && (
-          <div className={cn("absolute -top-4 z-10 flex gap-0.5 rounded-lg bg-app px-1 py-0.5 shadow border border-app", mine ? "end-2" : "start-2")}>
+        {/* Hover / focus actions — CSS-driven so a message that mounts under the
+            pointer (e.g. after an optimistic send persists) reveals its toolbar
+            without requiring a fresh mouseenter event. */}
+        {!selectable && !isPending && !failed && (
+          <div className={cn("message-action-bar invisible absolute bottom-full z-10 mb-1 flex gap-0.5 rounded-lg px-1 py-0.5 opacity-0 transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100", mine ? "end-2" : "start-2")}>
             <BubbleAction icon={Reply} label={t(locale, "reply")} onClick={onReply} />
             <BubbleAction icon={SmilePlus} label={t(locale, "react")} onClick={() => setPickerOpen((v) => !v)} />
+            <BubbleAction icon={Sparkles} label={t(locale, "aiActions")} onClick={onAiAction} />
             {mine && <BubbleAction icon={Pencil} label={t(locale, "edit")} onClick={onEdit} />}
             <BubbleAction icon={Forward} label={t(locale, "forward")} onClick={onForward} />
             <BubbleAction
@@ -97,7 +136,7 @@ export function MessageBubble({
         )}
 
         {/* Reaction picker */}
-        {pickerOpen && (
+        {pickerOpen && !selectable && !isPending && (
           <div className={cn("absolute -top-12 z-20 flex gap-0.5 rounded-full border border-app bg-app px-2 py-1 shadow-lg", mine ? "end-0" : "start-0")}>
             {QUICK_REACTIONS.map((e) => (
               <button
@@ -117,10 +156,13 @@ export function MessageBubble({
         )}
 
         <div
+          tabIndex={selectable ? undefined : 0}
           className={cn(
-            "rounded-2xl px-3 py-2 text-sm shadow-sm",
-            mine ? "bg-bubble-out text-main rounded-ee-sm" : "bg-bubble-in text-main rounded-es-sm border border-app"
+            "message-bubble rounded-2xl px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+            mine ? "bg-bubble-out text-main rounded-ee-sm" : "bg-bubble-in text-main rounded-es-sm border border-app",
+            failed && "border-danger/40"
           )}
+          onClick={selectable ? () => onToggleSelect?.() : undefined}
         >
           {!mine && !isChannel && (
             <p className="mb-0.5 text-xs font-semibold text-accent">{m.sender?.displayName}</p>
@@ -134,7 +176,7 @@ export function MessageBubble({
             </div>
           )}
 
-          <MessageContent message={m} />
+          <MessageContent message={m} onOpenImage={onOpenImage} />
 
           <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-secondary">
             {m.pinned && <Pin className="h-3 w-3 text-accent" />}
@@ -147,6 +189,30 @@ export function MessageBubble({
             <span>{formatDateTime(m.createdAt, locale)}</span>
             {mine && stateIcon}
           </div>
+
+          {failed && onRetry && (
+            <div className="mt-1 flex items-center justify-end gap-2 border-t border-app/60 pt-1 text-[11px] text-danger">
+              <span>{t(locale, "failed")}</span>
+              <button
+                type="button"
+                onClick={onRetry}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-danger hover:bg-danger/10"
+                aria-label={t(locale, "retry")}
+              >
+                <RotateCcw className="h-3 w-3" /> {t(locale, "retry")}
+              </button>
+              {onDismissFailed && (
+                <button
+                  type="button"
+                  onClick={onDismissFailed}
+                  className="rounded-md p-0.5 text-secondary hover:bg-tertiary"
+                  aria-label={t(locale, "dismiss")}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Reactions */}
           {m.reactions.length > 0 && (
@@ -190,7 +256,7 @@ function BubbleAction({
       title={label}
       aria-label={label}
       onClick={onClick}
-      className={cn("rounded-md p-1.5 text-secondary hover:bg-tertiary", danger && "hover:text-danger")}
+      className={cn("rounded-md p-1.5 text-secondary hover:bg-tertiary hover:text-main", danger && "hover:text-danger")}
     >
       <Icon className="h-3.5 w-3.5" />
     </button>
@@ -198,21 +264,37 @@ function BubbleAction({
 }
 
 /** Renders message content by type. All untrusted URLs open with rel=noopener. */
-function MessageContent({ message: m }: { message: ChatMessage }) {
+function MessageContent({
+  message: m,
+  onOpenImage,
+}: {
+  message: ChatMessage;
+  onOpenImage: (attachment: ChatAttachment) => void;
+}) {
+  const locale = useSessionStore((s) => s.locale);
   if (m.type === "IMAGE" || m.attachments.some((a) => a.kind === "IMAGE")) {
     const images = m.attachments.filter((a) => a.kind === "IMAGE");
     return (
       <div className="mb-1 space-y-1">
         {images.map((a) => (
-          <a key={a.id} href={fileUrl(a.fileId)} target="_blank" rel="noopener noreferrer">
+          <button
+            key={a.id}
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenImage(a);
+            }}
+            className="block cursor-zoom-in overflow-hidden rounded-xl text-start"
+            aria-label={`${t(locale, "imagePreview")}: ${a.name}`}
+          >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={fileUrl(a.fileId, true)}
               alt={a.name}
               loading="lazy"
-              className="max-h-80 max-w-full rounded-xl object-cover"
+              className="max-h-80 max-w-full rounded-xl object-cover transition-transform duration-200 hover:scale-[1.01]"
             />
-          </a>
+          </button>
         ))}
         {m.content && <p className="whitespace-pre-wrap break-words">{m.content}</p>}
       </div>
@@ -279,7 +361,3 @@ function CodeBlock({ content }: { content: string }) {
     </div>
   );
 }
-
-void Users;
-void Bookmark;
-void Radio;

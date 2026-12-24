@@ -86,9 +86,11 @@ export async function runAIAction(userId: string, input: z.infer<typeof actionSc
   if (!text.trim()) throw new ApiError(400, "bad_request", "No content provided for this action");
 
   const providers = availableProviders();
+  // Prefer an explicitly configured provider (e.g. OPENAI_API_KEY) over the
+  // built-in managed gateway when the caller does not choose one.
   const provider = input.providerKey
     ? providers.find((p) => p.key === input.providerKey)
-    : providers.find((p) => p.key === "zai") ?? providers[0];
+    : providers.find((p) => p.key !== "zai") ?? providers.find((p) => p.key === "zai") ?? providers[0];
   if (!provider) throw new ApiError(400, "bad_request", "Unknown or unavailable AI provider");
   const model = input.modelKey
     ? provider.models.find((m) => m.modelKey === input.modelKey)
