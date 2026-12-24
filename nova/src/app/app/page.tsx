@@ -13,9 +13,15 @@ export default async function AppPage() {
     try {
       const session = await prisma.session.findUnique({
         where: { tokenHash: sha256(token) },
-        select: { revokedAt: true, expiresAt: true, userId: true, user: { select: { deletedAt: true } } },
+        select: { revokedAt: true, expiresAt: true, userId: true, user: { select: { deletedAt: true, suspendedAt: true } } },
       });
-      if (session && !session.revokedAt && session.expiresAt > new Date() && !session.user.deletedAt) {
+      if (
+        session &&
+        !session.revokedAt &&
+        session.expiresAt > new Date() &&
+        !session.user.deletedAt &&
+        !session.user.suspendedAt
+      ) {
         userId = session.userId;
       }
     } catch {

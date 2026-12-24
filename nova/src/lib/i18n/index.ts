@@ -44,6 +44,7 @@ export const en = {
   calls: "Calls",
   aiAssistant: "AI Assistant",
   settings: "Settings",
+  admin: "Admin",
   search: "Search",
   searchMessages: "Search messages and people",
   // chat
@@ -196,6 +197,7 @@ export const fa: typeof en = {
   calls: "تماس‌ها",
   aiAssistant: "دستیار هوشمند",
   settings: "تنظیمات",
+  admin: "مدیر",
   search: "جستجو",
   searchMessages: "جستجوی پیام‌ها و افراد",
   typeMessage: "پیامی بنویسید…",

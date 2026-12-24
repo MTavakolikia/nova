@@ -654,7 +654,7 @@ export async function searchMessages(userId: string, q: string, opts: { conversa
   // SQLite: LIKE-based search (case-insensitive for ASCII). Production
   // PostgreSQL uses tsvector/GIN — documented in docs/deployment.md.
   const memberships = await prisma.conversationMember.findMany({
-    where: { userId, leftAt: null },
+    where: { userId, leftAt: null, conversation: { deletedAt: null } },
     select: { conversationId: true },
   });
   const convIds = opts.conversationId

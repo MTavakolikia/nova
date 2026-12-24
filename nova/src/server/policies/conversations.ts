@@ -36,7 +36,7 @@ export interface Membership {
 /** Fetch the caller's membership or throw 404 (never 403 — avoids existence leaks). */
 export async function requireMembership(conversationId: string, userId: string): Promise<Membership> {
   const member = await prisma.conversationMember.findFirst({
-    where: { conversationId, userId, leftAt: null },
+    where: { conversationId, userId, leftAt: null, conversation: { deletedAt: null } },
     include: {
       conversation: {
         select: {

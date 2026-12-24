@@ -13,6 +13,9 @@ export const DB_FILE = resolve(process.cwd(), ".e2e-tmp", "e2e.db");
 export const DB_URL = `file:${DB_FILE.replace(/\\/g, "/")}`;
 export const EMAILS_FILE = resolve(process.cwd(), ".e2e-tmp", "emails.jsonl");
 export const DEFAULT_PASSWORD = "E2ePassword!234";
+export const SUPER_ADMIN_EMAIL = "e2e-admin@nova.test";
+export const SUPER_ADMIN_USERNAME = "e2e_superadmin";
+export const SUPER_ADMIN_PASSWORD = "E2eSuperAdmin!Pass2026";
 
 export const db = new PrismaClient({ datasourceUrl: DB_URL });
 

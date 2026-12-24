@@ -212,7 +212,7 @@ class Hub {
         case "typing": {
           if (!validStr(data.conversationId, 64)) return this.bad(conn, "bad_conversation_id");
           const member = await prisma.conversationMember.findFirst({
-            where: { conversationId: data.conversationId, userId: conn.userId, leftAt: null },
+            where: { conversationId: data.conversationId, userId: conn.userId, leftAt: null, conversation: { deletedAt: null } },
           });
           if (!member) return this.bad(conn, "not_a_member");
           this.publishToConversation(data.conversationId, {
@@ -229,7 +229,7 @@ class Hub {
             return this.bad(conn, "bad_read_payload");
           }
           const member = await prisma.conversationMember.findFirst({
-            where: { conversationId: data.conversationId, userId: conn.userId, leftAt: null },
+            where: { conversationId: data.conversationId, userId: conn.userId, leftAt: null, conversation: { deletedAt: null } },
             include: { user: { select: { privacyJson: true } } },
           });
           if (!member) return this.bad(conn, "not_a_member");
@@ -299,7 +299,7 @@ class Hub {
             return this.bad(conn, "bad_delivered_payload");
           }
           const member = await prisma.conversationMember.findFirst({
-            where: { conversationId: data.conversationId, userId: conn.userId, leftAt: null },
+            where: { conversationId: data.conversationId, userId: conn.userId, leftAt: null, conversation: { deletedAt: null } },
           });
           if (!member) return this.bad(conn, "not_a_member");
           const ids = [...new Set(data.messageIds.filter((id) => validStr(id, 64)))];

@@ -44,7 +44,8 @@ export const POST = withApi(
       },
       select: {
         id: true, email: true, username: true, displayName: true, passwordHash: true,
-        emailVerified: true, twoFactor: { select: { enabled: true } },
+        emailVerified: true, role: true, suspendedAt: true,
+        twoFactor: { select: { enabled: true } },
       },
     });
 
@@ -57,6 +58,16 @@ export const POST = withApi(
       await audit(user?.id ?? null, "LOGIN_FAILED", { ip, userAgent: req.headers.get("user-agent") ?? undefined });
       // Uniform message — no hint whether the account exists.
       return NextResponse.json({ error: { code: "invalid_credentials", message: "Invalid credentials" } }, { status: 401 });
+    }
+
+    // Suspended accounts cannot sign in. Checked after password verification
+    // so the state is never disclosed to someone without valid credentials.
+    if (user.suspendedAt) {
+      await audit(user.id, "LOGIN_SUSPENDED_BLOCKED", { ip });
+      return NextResponse.json(
+        { error: { code: "account_suspended", message: "This account has been suspended" } },
+        { status: 403 }
+      );
     }
 
     // 2FA: verify the TOTP code against the encrypted secret before issuing
@@ -83,6 +94,7 @@ export const POST = withApi(
       user: {
         id: user.id, email: user.email, username: user.username,
         displayName: user.displayName, emailVerified: user.emailVerified !== null,
+        role: user.role,
       },
     });
     setSessionCookie(res, session.token);

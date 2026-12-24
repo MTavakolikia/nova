@@ -29,6 +29,8 @@ export interface ApiOptions<TBody> {
   body?: ZodType<TBody>;
   /** Require authentication and provide the verified identity. */
   auth?: boolean;
+  /** Require an authenticated SUPER_ADMIN (implies `auth: true`). */
+  admin?: boolean;
 }
 
 export interface ApiContext<TBody> {
@@ -190,6 +192,26 @@ export function withApi<TBody = undefined>(
         }
       }
 
+      // ---- authentication ------------------------------------------------------
+      // Authenticate/authorize before parsing or validating the request body so
+      // unauthenticated callers cannot probe schema details or body handling.
+      let authCtx: AuthContext | null = null;
+      const routeParams = routeCtx?.params ? await routeCtx.params : {};
+      if (options.auth || options.admin) {
+        const { requireUser, assertSuperAdmin } = await import("@/server/auth/session");
+        authCtx = await requireUser(req);
+        if (options.admin) await assertSuperAdmin(authCtx.userId);
+        if (options.userRateLimit) {
+          const l = checkLimit(options.userRateLimit, `${authCtx.userId}:${route}`);
+          if (!l.allowed) {
+            return NextResponse.json(
+              { error: { code: "rate_limited", message: "Too many requests" } },
+              { status: 429, headers: { "Retry-After": String(l.retryAfterSec) } }
+            );
+          }
+        }
+      }
+
       // ---- body validation ---------------------------------------------------
       let body = undefined as TBody;
       if (options.body) {
@@ -204,23 +226,6 @@ export function withApi<TBody = undefined>(
           return jsonError(400, "validation_error", "Invalid request body", parsed.error.issues);
         }
         body = parsed.data;
-      }
-
-      // ---- authentication ------------------------------------------------------
-      let authCtx: AuthContext | null = null;
-      const routeParams = routeCtx?.params ? await routeCtx.params : {};
-      if (options.auth) {
-        const { requireUser } = await import("@/server/auth/session");
-        authCtx = await requireUser(req);
-        if (options.userRateLimit) {
-          const l = checkLimit(options.userRateLimit, `${authCtx.userId}:${route}`);
-          if (!l.allowed) {
-            return NextResponse.json(
-              { error: { code: "rate_limited", message: "Too many requests" } },
-              { status: 429, headers: { "Retry-After": String(l.retryAfterSec) } }
-            );
-          }
-        }
       }
 
       return await handler({ req, body, auth: authCtx, ip, params: routeParams });

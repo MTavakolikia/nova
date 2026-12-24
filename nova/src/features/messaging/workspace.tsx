@@ -12,9 +12,10 @@ import { ConversationView } from "./conversation";
 import { AiPanel } from "@/features/ai/ai-panel";
 import { SettingsPanel } from "@/features/settings/settings-panel";
 import { ContactsDialog } from "@/features/contacts/contacts-dialog";
+import { AdminPanel } from "@/features/admin/admin-panel";
 import { useWsEvents } from "@/hooks/use-ws";
 
-export type NavSection = "all" | "private" | "groups" | "channels" | "saved" | "contacts" | "calls" | "ai" | "settings";
+export type NavSection = "all" | "private" | "groups" | "channels" | "saved" | "contacts" | "calls" | "ai" | "settings" | "admin";
 
 export function Workspace() {
   const [queryClient] = useState(
@@ -95,6 +96,7 @@ export function Workspace() {
               if (s === "contacts") setContactsOpen(true);
               if (s === "ai") setAiOpen(true);
               if (s === "settings") setAiOpen(false);
+              if (s === "admin") setActiveChat(null);
             }}
             onLogout={handleLogout}
             connected={wsConnected}
@@ -108,14 +110,20 @@ export function Workspace() {
             activeChat={activeChat}
             onOpenChat={handleOpenChat}
             onNewContacts={() => setContactsOpen(true)}
+            onOpenAdmin={() => {
+              setSection("admin");
+              setActiveChat(null);
+              setMobileView("chat");
+            }}
           />
         </div>
 
         {/* Conversation / section content */}
         <main className={`${mobileView === "list" ? "hidden md:flex" : "flex"} flex-1 flex-col`}>
+          {section === "admin" && <AdminPanel onBack={() => { setSection("all"); setMobileView("list"); }} />}
           {section === "settings" ? (
             <SettingsPanel />
-          ) : section === "calls" ? (
+          ) : section === "admin" ? null : section === "calls" ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
               <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-secondary text-secondary">
                 <PhoneOff className="h-7 w-7" />

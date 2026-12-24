@@ -10,7 +10,7 @@ export const GET = withApi(
       where: { id: auth!.userId },
       select: {
         id: true, email: true, username: true, displayName: true, bio: true,
-        avatarFileId: true, statusText: true, emailVerified: true,
+        avatarFileId: true, statusText: true, emailVerified: true, role: true,
         privacyJson: true, notifJson: true, prefsJson: true, createdAt: true,
         twoFactor: { select: { enabled: true } },
       },

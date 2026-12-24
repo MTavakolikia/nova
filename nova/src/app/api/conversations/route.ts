@@ -15,6 +15,7 @@ export const GET = withApi(
       where: {
         userId: auth!.userId,
         leftAt: null,
+        conversation: { deletedAt: null },
         ...(filter === "archived" ? { archived: true } : { archived: false }),
       },
       include: {

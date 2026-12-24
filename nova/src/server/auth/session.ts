@@ -83,8 +83,13 @@ export async function validateSessionToken(token: string): Promise<{ userId: str
   if (!session || session.revokedAt || session.expiresAt < new Date()) {
     throw new ApiError(401, "unauthorized", "Session invalid or expired");
   }
-  const user = await prisma.user.findUnique({ where: { id: session.userId }, select: { deletedAt: true } });
-  if (!user || user.deletedAt) throw new ApiError(401, "unauthorized", "Account unavailable");
+  const user = await prisma.user.findUnique({
+    where: { id: session.userId },
+    select: { deletedAt: true, suspendedAt: true },
+  });
+  if (!user || user.deletedAt || user.suspendedAt) {
+    throw new ApiError(401, "unauthorized", "Account unavailable");
+  }
 
   // Sliding last-active update (fire and forget)
   const lastActive = session.lastActiveAt.getTime();
@@ -111,6 +116,20 @@ export async function revokeAllSessions(userId: string, exceptSessionId?: string
     data: { revokedAt: new Date() },
   });
   return res.count;
+}
+
+/** Throw 403 unless the authenticated user is an active SUPER_ADMIN. */
+export async function assertSuperAdmin(userId: string): Promise<void> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { role: true, deletedAt: true, suspendedAt: true },
+  });
+  if (!user || user.deletedAt || user.suspendedAt) {
+    throw new ApiError(401, "unauthorized", "Account unavailable");
+  }
+  if (user.role !== "SUPER_ADMIN") {
+    throw new ApiError(403, "forbidden", "Super admin access required");
+  }
 }
 
 /** Session rotation: revoke the old session and issue a fresh one. */

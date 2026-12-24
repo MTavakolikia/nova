@@ -1,6 +1,6 @@
 "use client";
 
-import { MessageSquare, User, Users, Radio, Bookmark, BookUser, Phone, Sparkles, Settings as SettingsIcon, Wifi, WifiOff, LogOut } from "lucide-react";
+import { MessageSquare, User, Users, Radio, Bookmark, BookUser, Phone, Sparkles, Settings as SettingsIcon, ShieldCheck, Wifi, WifiOff, LogOut } from "lucide-react";
 import { useSessionStore } from "@/stores/session-store";
 import { t } from "@/lib/i18n";
 import type { NavSection } from "./workspace";
@@ -52,6 +52,20 @@ export function Sidebar({
           </button>
         );
       })}
+      {user?.role === "SUPER_ADMIN" && (
+        <button
+          type="button"
+          title={t(locale, "admin")}
+          aria-label={t(locale, "admin")}
+          aria-current={section === "admin" ? "page" : undefined}
+          onClick={() => onSection("admin")}
+          className={`flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${
+            section === "admin" ? "bg-accent text-white" : "text-secondary hover:bg-tertiary hover:text-main"
+          }`}
+        >
+          <ShieldCheck className="h-5 w-5" />
+        </button>
+      )}
       <div className="mt-auto flex flex-col items-center gap-2">
         <span title={connected ? "Realtime connected" : "Realtime connecting…"}>
           {connected ? <Wifi className="h-4 w-4 text-emerald-500" /> : <WifiOff className="h-4 w-4 text-amber-500" />}

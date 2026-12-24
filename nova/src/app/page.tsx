@@ -17,9 +17,15 @@ export default async function Home() {
     try {
       const session = await prisma.session.findUnique({
         where: { tokenHash: sha256(token) },
-        select: { revokedAt: true, expiresAt: true, user: { select: { deletedAt: true } } },
+        select: { revokedAt: true, expiresAt: true, user: { select: { deletedAt: true, suspendedAt: true } } },
       });
-      authed = Boolean(session && !session.revokedAt && session.expiresAt > new Date() && !session.user.deletedAt);
+      authed = Boolean(
+        session &&
+          !session.revokedAt &&
+          session.expiresAt > new Date() &&
+          !session.user.deletedAt &&
+          !session.user.suspendedAt
+      );
     } catch {
       authed = false;
     }

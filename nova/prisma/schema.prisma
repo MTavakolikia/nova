@@ -36,6 +36,10 @@ model User {
   avatarFileId  String?
   statusText    String     @default("")
   isBot         Boolean    @default(false)
+  /// USER | SUPER_ADMIN — SUPER_ADMIN can access the admin console APIs/UI.
+  role          String     @default("USER")
+  suspendedAt   DateTime?
+  suspendedReason String   @default("")
   /// JSON: PrivacySettings — lastSeen, profilePhoto, onlineStatus, readReceipts visibility
   privacyJson   String     @default("{}")
   /// JSON: NotificationSettings
@@ -565,16 +569,22 @@ model AuditLog {
 }
 
 model Report {
-  id         String   @id @default(cuid())
-  reporterId String
-  targetType String // USER | MESSAGE | CONVERSATION
-  targetId   String
-  reason     String
-  createdAt  DateTime @default(now())
+  id             String    @id @default(cuid())
+  reporterId     String
+  targetType     String // USER | MESSAGE | CONVERSATION
+  targetId       String
+  reason         String
+  /// OPEN | RESOLVED | DISMISSED
+  status         String    @default("OPEN")
+  resolvedAt     DateTime?
+  resolvedById   String?
+  resolutionNote String    @default("")
+  createdAt      DateTime  @default(now())
 
   reporter User @relation(fields: [reporterId], references: [id], onDelete: Cascade)
 
   @@index([targetType, targetId])
+  @@index([status, createdAt])
 }
 
 // ---------------------------------------------------------------------------

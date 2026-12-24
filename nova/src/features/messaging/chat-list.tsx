@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Plus, Search, Menu, Users, Radio, Megaphone, Pin, Bookmark } from "lucide-react";
+import { Plus, Search, Menu, Users, Radio, Megaphone, Pin, Bookmark, ShieldCheck } from "lucide-react";
 import { api } from "@/lib/api";
 import { useSessionStore } from "@/stores/session-store";
 import { t } from "@/lib/i18n";
@@ -29,6 +29,7 @@ const TITLE_FOR_SECTION: Partial<Record<NavSection, Parameters<typeof t>[1]>> = 
   calls: "calls",
   ai: "aiAssistant",
   settings: "settings",
+  admin: "admin",
 };
 
 export function ChatList({
@@ -36,14 +37,17 @@ export function ChatList({
   activeChat,
   onOpenChat,
   onNewContacts,
+  onOpenAdmin,
 }: {
   section: NavSection;
   activeChat: string | null;
   onOpenChat: (id: string) => void;
   onNewContacts: () => void;
+  onOpenAdmin?: () => void;
 }) {
   const locale = useSessionStore((s) => s.locale);
   const currentUserId = useSessionStore((s) => s.user?.id);
+  const isSuperAdmin = useSessionStore((s) => s.user?.role === "SUPER_ADMIN");
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
@@ -103,6 +107,17 @@ export function ChatList({
         >
           <Menu className="h-5 w-5" />
         </button>
+        {isSuperAdmin && onOpenAdmin && (
+          <button
+            type="button"
+            onClick={onOpenAdmin}
+            className="md:hidden rounded-lg p-2 text-secondary hover:bg-tertiary"
+            aria-label={t(locale, "admin")}
+            title={t(locale, "admin")}
+          >
+            <ShieldCheck className="h-5 w-5" />
+          </button>
+        )}
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute inset-y-0 start-3 my-auto h-4 w-4 text-secondary" />
           <input

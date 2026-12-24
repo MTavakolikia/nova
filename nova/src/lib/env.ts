@@ -13,6 +13,12 @@ const envSchema = z
     DATABASE_URL: z.string().min(1),
     SERVER_ENCRYPTION_KEY: z.string().min(32, "SERVER_ENCRYPTION_KEY must be at least 32 chars (openssl rand -hex 32)"),
 
+    // Super admin bootstrap (server.js provisions this account on startup)
+    SUPER_ADMIN_EMAIL: z.string().email().optional().or(z.literal("")),
+    SUPER_ADMIN_USERNAME: z.string().regex(/^[a-zA-Z0-9_]{3,32}$/).optional().or(z.literal("")),
+    SUPER_ADMIN_NAME: z.string().max(60).optional().or(z.literal("")),
+    SUPER_ADMIN_PASSWORD: z.string().min(12).max(128).optional().or(z.literal("")),
+
     // Proxy / origin handling
     TRUST_PROXY: z.string().optional().or(z.literal("")),
     TRUSTED_ORIGINS: z.string().optional().or(z.literal("")),
@@ -68,6 +74,20 @@ const envSchema = z
         code: "custom",
         path: ["SERVER_ENCRYPTION_KEY"],
         message: "SERVER_ENCRYPTION_KEY must be a strong 32+ byte secret in production (openssl rand -hex 32)",
+      });
+    }
+
+    const adminMissing =
+      !env.SUPER_ADMIN_EMAIL ||
+      !env.SUPER_ADMIN_USERNAME ||
+      !env.SUPER_ADMIN_PASSWORD ||
+      /(change[_-]?me|example|placeholder)/i.test(env.SUPER_ADMIN_PASSWORD);
+    if (adminMissing) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["SUPER_ADMIN_PASSWORD"],
+        message:
+          "SUPER_ADMIN_EMAIL, SUPER_ADMIN_USERNAME and a strong SUPER_ADMIN_PASSWORD are required in production",
       });
     }
 

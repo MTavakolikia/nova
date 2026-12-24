@@ -8,6 +8,7 @@ export interface CurrentUser {
   email: string;
   username: string;
   displayName: string;
+  role?: "USER" | "SUPER_ADMIN";
   bio?: string;
   statusText?: string;
   avatarFileId?: string | null;

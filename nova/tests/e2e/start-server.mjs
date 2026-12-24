@@ -256,6 +256,10 @@ const envArgs = [
   "EMAIL_FROM=Nova <no-reply@nova.e2e>",
   "OPENAI_API_KEY=e2e-mock-openai-key",
   `OPENAI_BASE_URL=${mockAiBaseUrl}`,
+  "SUPER_ADMIN_EMAIL=e2e-admin@nova.test",
+  "SUPER_ADMIN_USERNAME=e2e_superadmin",
+  "SUPER_ADMIN_NAME=E2E Super Admin",
+  "SUPER_ADMIN_PASSWORD=E2eSuperAdmin!Pass2026",
 ];
 
 const child = spawn(

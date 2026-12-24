@@ -42,6 +42,6 @@ export async function authenticateUpgrade(req) {
     include: { user: true },
   });
   if (!session || session.revokedAt || session.expiresAt < new Date()) return null;
-  if (session.user.deletedAt) return null;
+  if (session.user.deletedAt || session.user.suspendedAt) return null;
   return { userId: session.userId, sessionId: session.id, user: session.user };
 }

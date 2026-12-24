@@ -40,6 +40,143 @@ await app.prepare();
 // Must be created after prepare() (Next.js requirement for custom servers).
 const upgradeHandler = app.getUpgradeHandler();
 
+// ---------------------------------------------------------------------------
+// Super admin bootstrap
+// ---------------------------------------------------------------------------
+// The super admin account is provisioned from environment variables so a
+// deployment can never lock itself out of administration. The password is
+// Argon2id-hashed at rest and only changed when the configured value differs
+// from the stored hash. Existing sessions are revoked on a password change.
+// ---------------------------------------------------------------------------
+async function ensureSuperAdmin() {
+  const email = (process.env.SUPER_ADMIN_EMAIL || "").trim().toLowerCase();
+  const username = (process.env.SUPER_ADMIN_USERNAME || "").trim().toLowerCase();
+  const password = process.env.SUPER_ADMIN_PASSWORD || "";
+  const displayName = (process.env.SUPER_ADMIN_NAME || "").trim() || "Super Admin";
+  const anyConfigured = Boolean(email || username || password);
+
+  if (!anyConfigured) {
+    if (!isDev) {
+      throw new Error("SUPER_ADMIN_EMAIL, SUPER_ADMIN_USERNAME and SUPER_ADMIN_PASSWORD are required in production");
+    }
+    return;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error("SUPER_ADMIN_EMAIL must be a valid email address");
+  }
+  if (!/^[a-zA-Z0-9_]{3,32}$/.test(username)) {
+    throw new Error("SUPER_ADMIN_USERNAME must be 3-32 letters, numbers or underscores");
+  }
+  if (password.length < 12 || password.length > 128 || /(change[_-]?me|example|placeholder)/i.test(password)) {
+    throw new Error("SUPER_ADMIN_PASSWORD must be a strong 12-128 character secret");
+  }
+
+  const { PrismaClient } = await import("@prisma/client");
+  const { hash, verify } = await import("@node-rs/argon2");
+  const prisma = new PrismaClient();
+  const argonOpts = { memoryCost: 19456, timeCost: 2, parallelism: 1 };
+  try {
+    const existing = await prisma.user.findFirst({
+      where: { OR: [{ email }, { username }] },
+      select: { id: true, email: true, username: true, passwordHash: true },
+    });
+    let adminUserId;
+
+    if (existing) {
+      adminUserId = existing.id;
+      // Guard against silently stealing another account's email/username.
+      if (existing.email !== email) {
+        const conflict = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+        if (conflict && conflict.id !== existing.id) {
+          throw new Error("SUPER_ADMIN_EMAIL is already used by another account");
+        }
+      }
+      if (existing.username !== username) {
+        const conflict = await prisma.user.findUnique({ where: { username }, select: { id: true } });
+        if (conflict && conflict.id !== existing.id) {
+          throw new Error("SUPER_ADMIN_USERNAME is already used by another account");
+        }
+      }
+      let passwordHash = existing.passwordHash;
+      let passwordMatches = false;
+      if (passwordHash) {
+        try {
+          passwordMatches = await verify(passwordHash, password);
+        } catch {
+          passwordMatches = false;
+        }
+      }
+      if (!passwordMatches) passwordHash = await hash(password, argonOpts);
+
+      await prisma.user.update({
+        where: { id: existing.id },
+        data: {
+          email,
+          username,
+          displayName,
+          role: "SUPER_ADMIN",
+          emailVerified: new Date(),
+          passwordHash,
+          suspendedAt: null,
+          suspendedReason: "",
+          deletedAt: null,
+        },
+      });
+      if (!passwordMatches) {
+        await prisma.session.updateMany({
+          where: { userId: existing.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+    } else {
+      const passwordHash = await hash(password, argonOpts);
+      const created = await prisma.user.create({
+        data: {
+          email,
+          username,
+          displayName,
+          role: "SUPER_ADMIN",
+          emailVerified: new Date(),
+          passwordHash,
+          prefsJson: JSON.stringify({ locale: "en", theme: "system" }),
+        },
+        select: { id: true },
+      });
+      adminUserId = created.id;
+    }
+
+    // Ensure the account has the same baseline records as registered users.
+    const saved = await prisma.conversationMember.findFirst({
+      where: { userId: adminUserId, conversation: { type: "SAVED", deletedAt: null } },
+      select: { conversationId: true },
+    });
+    if (!saved) {
+      await prisma.conversation.create({
+        data: {
+          type: "SAVED",
+          title: "Saved Messages",
+          members: { create: { userId: adminUserId, role: "OWNER" } },
+        },
+      });
+    }
+    await prisma.userAISettings.upsert({
+      where: { userId: adminUserId },
+      update: {},
+      create: { userId: adminUserId },
+    });
+    log.info({ msg: "super_admin_ready", email, username });
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+try {
+  await ensureSuperAdmin();
+} catch (err) {
+  log.error({ msg: "super_admin_bootstrap_failed", err: String(err?.message ?? err) });
+  process.exit(1);
+}
+
 const server = createServer((req, res) => {
   // Reject obviously oversized request bodies early (API routes also enforce
   // per-route limits; this is a coarse first gate).
