@@ -153,4 +153,91 @@ test.describe("super admin console", () => {
     await page.getByLabel("Filter by action").fill("ADMIN_REPORT_UPDATED");
     await expect(page.getByText("ADMIN_REPORT_UPDATED").first()).toBeVisible();
   });
+
+  test("super admin moderates conversations and messages and loads AI statistics", async ({ page }) => {
+    const owner = await createUser({ prefix: "modown", displayName: "Mod Owner" });
+    const peer = await createUser({ prefix: "modpeer", displayName: "Mod Peer" });
+    const title = unique("Moderated Chat");
+    const conversationId = await createPrivateConversation(owner.id, peer.id, title);
+    const { token } = await sessionFor(owner.id);
+    const content = unique("moderated message body");
+    await sendMessageAs(token, conversationId, content);
+
+    const admin = await db.user.findUniqueOrThrow({ where: { email: SUPER_ADMIN_EMAIL } });
+    await openWorkspace(page, admin.id);
+    await page
+      .getByRole("navigation", { name: "Main navigation" })
+      .getByRole("button", { name: "Admin", exact: true })
+      .click();
+
+    // Conversation metadata edit, soft delete and restore.
+    await page.getByRole("tab", { name: "Conversations" }).click();
+    await page.getByLabel("Search conversations").fill(conversationId);
+    const conversationRow = page.locator("tbody tr", { hasText: conversationId });
+    await expect(conversationRow).toBeVisible();
+    await conversationRow.getByRole("button", { name: "Edit" }).click();
+    const editDialog = page.getByRole("dialog", { name: "Edit conversation" });
+    await editDialog.getByLabel("Title").fill(`${title} edited`);
+    await editDialog.getByLabel("Description").fill("Moderated description");
+    await editDialog.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Conversation updated" })).toBeVisible();
+    await expect
+      .poll(async () => {
+        const row = await db.conversation.findUniqueOrThrow({ where: { id: conversationId } });
+        return { title: row.title, description: row.description };
+      })
+      .toEqual({ title: `${title} edited`, description: "Moderated description" });
+
+    const editedRow = page.locator("tbody tr", { hasText: conversationId });
+    await editedRow.getByRole("button", { name: "Delete" }).click();
+    const deleteConversationDialog = page.getByRole("dialog", { name: "Delete conversation" });
+    await deleteConversationDialog.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect
+      .poll(async () => (await db.conversation.findUniqueOrThrow({ where: { id: conversationId } })).deletedAt)
+      .not.toBeNull();
+
+    const deletedRow = page.locator("tbody tr", { hasText: conversationId });
+    await expect(deletedRow).toContainText("Deleted");
+    await deletedRow.getByRole("button", { name: "Restore" }).click();
+    const restoreConversationDialog = page.getByRole("dialog", { name: "Restore conversation" });
+    await restoreConversationDialog.getByRole("button", { name: "Restore", exact: true }).click();
+    await expect
+      .poll(async () => (await db.conversation.findUniqueOrThrow({ where: { id: conversationId } })).deletedAt)
+      .toBeNull();
+
+    // Message moderation.
+    await page.getByRole("tab", { name: "Messages" }).click();
+    await page.getByLabel("Search messages", { exact: true }).fill(content);
+    const messageRow = page.locator("tbody tr", { hasText: content });
+    await expect(messageRow).toBeVisible();
+    await messageRow.getByRole("button", { name: "Delete" }).click();
+    const deleteMessageDialog = page.getByRole("dialog", { name: "Delete message" });
+    await deleteMessageDialog.getByRole("button", { name: "Delete message", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Message deleted" })).toBeVisible();
+    await expect
+      .poll(async () => {
+        const row = await db.message.findFirstOrThrow({ where: { content } });
+        return { deleted: row.deletedAt !== null, deletedForAll: row.deletedForAll };
+      })
+      .toEqual({ deleted: true, deletedForAll: true });
+
+    const moderatedRow = page.locator("tbody tr", { hasText: content });
+    await expect(moderatedRow).toContainText("Deleted");
+    await moderatedRow.getByRole("button", { name: "Restore" }).click();
+    const restoreMessageDialog = page.getByRole("dialog", { name: "Restore message" });
+    await restoreMessageDialog.getByRole("button", { name: "Restore message", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Message restored" })).toBeVisible();
+    await expect
+      .poll(async () => {
+        const row = await db.message.findFirstOrThrow({ where: { content } });
+        return { deleted: row.deletedAt !== null, deletedForAll: row.deletedForAll };
+      })
+      .toEqual({ deleted: false, deletedForAll: false });
+
+    // AI & system tab renders.
+    await page.getByRole("tab", { name: "AI & System" }).click();
+    await expect(page.getByRole("heading", { name: "AI & system usage" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "By provider" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Tool executions" })).toBeVisible();
+  });
 });

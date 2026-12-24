@@ -34,6 +34,12 @@ A production-oriented, Telegram-inspired web messenger with a deeply integrated 
 - Dark/light themes, English + Persian with full RTL/LTR support, locale-aware formatting
 - Responsive desktop + mobile layouts, keyboard navigation, ARIA labeling
 
+**Super admin**
+- Env-provisioned super admin bootstrap with Argon2id password hashing and production fail-fast checks
+- Full admin console (visible only to `SUPER_ADMIN`): overview, users, conversations, messages, reports, audit log, AI/system usage
+- User lifecycle controls (create/edit/suspend/restore/delete, password reset, session revocation), content moderation, report triage, and immutable audit trails
+- Server-side `SUPER_ADMIN` authorization on every admin API; admin mutations are rate-limited and audited
+
 ---
 
 ## Quick start (local)
@@ -76,6 +82,7 @@ The dev server exposes **everything on port 3000**: pages, REST APIs, and the We
 All variables are documented with examples in [`.env.example`](.env.example). Highlights:
 
 - **Required:** `DATABASE_URL`, `SERVER_ENCRYPTION_KEY` (32+ bytes)
+- **Super admin (required in production):** `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_USERNAME`, `SUPER_ADMIN_PASSWORD` (12-128 chars) provision or promote the super admin on server startup; `SUPER_ADMIN_NAME` is optional. The password is Argon2id-hashed at rest and a changed password revokes existing sessions.
 - **AI providers (optional):** the built-in managed provider needs no key; set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` to enable more. Keys are server-side only and never reach the browser bundle or logs.
 - **Storage (optional):** `STORAGE_DRIVER=local` (default) or `s3` (S3-compatible driver with SigV4 signing; see `docs/deployment.md`)
 - **Email (optional locally):** real SMTP via nodemailer when `SMTP_HOST` is set; without it the dev transport prints verification/reset links to the server log — development only (production refuses fake delivery)

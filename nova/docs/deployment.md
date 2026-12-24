@@ -14,7 +14,7 @@ npm run dev                    # http://localhost:3000
 
 Without SMTP configured, verification/reset links print to the dev server log — development only. In production the email transport refuses to fake delivery and requires `SMTP_HOST` (sent through nodemailer).
 
-Production env validation (`src/lib/env.ts`) fails fast on a weak/default `SERVER_ENCRYPTION_KEY`, a missing or weak `CRON_SECRET`, or incomplete S3 configuration.
+Production env validation (`src/lib/env.ts`) fails fast on a weak/default `SERVER_ENCRYPTION_KEY`, missing `SUPER_ADMIN_*` bootstrap credentials or a placeholder super admin password, a missing or weak `CRON_SECRET`, or incomplete S3 configuration.
 
 ## 2. Production stack
 
@@ -131,6 +131,7 @@ Set `STORAGE_DRIVER=s3` plus `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS
 | `SERVER_ENCRYPTION_KEY` | yes | 32+ byte random secret from a secrets manager; weak/default values rejected in production |
 | `APP_URL` | yes | Public HTTPS origin (used in emails, origin checks) |
 | `CRON_SECRET` | yes | 16+ char random secret for `/api/jobs/tick`; also enables the internal scheduler |
+| `SUPER_ADMIN_EMAIL` / `SUPER_ADMIN_USERNAME` / `SUPER_ADMIN_PASSWORD` | yes | Bootstrap/promote the super admin on startup. Password must be 12-128 chars and not a placeholder; changing it revokes existing sessions. `SUPER_ADMIN_NAME` is optional. |
 | `ENABLE_INTERNAL_SCHEDULER` | no | Set `"false"` to use only an external scheduler |
 | `SCHEDULER_INTERVAL_MS` | no | Internal tick interval in ms (default 60000; min 10000) |
 | `TRUST_PROXY` | behind proxy | `"true"` only when a trusted proxy overwrites `X-Forwarded-For` |

@@ -105,6 +105,30 @@ Mutating requests require `Content-Type: application/json` (or multipart for upl
 | POST | `/api/ai/actions` | ✓ | One-shot transforms: `rewrite, grammar, translate, summarize, tone, smart_reply, explain_code, summary_conversation` |
 | GET/PATCH/DELETE | `/api/ai/usage` | ✓ | Usage history / settings (quota, tools, retention) / clear history |
 
+## Super admin
+
+All `/api/admin/**` routes require an authenticated, active `SUPER_ADMIN` (`role === "SUPER_ADMIN"`). Regular users receive `403`; unauthenticated or suspended/deleted accounts receive `401`. Mutations require JSON and same-origin CSRF checks, are rate-limited, and are recorded in the audit log with actor/action/target metadata.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/admin/overview` | Platform totals, reports, AI usage, audit/storage, realtime and runtime stats |
+| GET | `/api/admin/users?q=&role=&status=&page=&limit=` | Search/filter users with session counts (no secrets) |
+| POST | `/api/admin/users` | Create a user (`email, username, displayName, password, role?, emailVerified?`) |
+| GET | `/api/admin/users/:id` | User detail with activity counts and recent sessions |
+| PATCH | `/api/admin/users/:id` | Update profile/role/verification/password/suspension; returns `{ user, revokedSessions }` |
+| DELETE | `/api/admin/users/:id` | Soft-delete user, revoke sessions and disconnect sockets |
+| POST | `/api/admin/users/:id/restore` | Restore a soft-deleted user |
+| POST | `/api/admin/users/:id/revoke-sessions` | Revoke all active sessions and close realtime sockets |
+| GET | `/api/admin/conversations?q=&type=&status=&page=&limit=` | Search conversations with creator and counts |
+| GET/PATCH/DELETE | `/api/admin/conversations/:id` | Inspect, edit metadata, or soft-delete a conversation |
+| POST | `/api/admin/conversations/:id/restore` | Restore a soft-deleted conversation |
+| GET | `/api/admin/messages?q=&conversationId=&senderId=&status=&page=&limit=` | Search messages |
+| PATCH | `/api/admin/messages/:id` | `{ deleted: boolean }` soft-delete/restore a message for all members |
+| GET | `/api/admin/reports?status=&targetType=&page=&limit=` | Moderation queue with target previews |
+| PATCH | `/api/admin/reports/:id` | `{ status: "OPEN" \| "RESOLVED" \| "DISMISSED", resolutionNote? }` |
+| GET | `/api/admin/audit?q=&action=&userId=&page=&limit=` | Audit trail with actor and metadata |
+| GET | `/api/admin/ai?days=1..90` | AI usage by provider/model/purpose/day and tool execution stats |
+
 ## Ops
 
 | Method | Path | Auth | Description |
