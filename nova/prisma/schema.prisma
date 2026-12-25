@@ -1,23 +1,17 @@
-// Nova Messenger — database schema
+// Nova Messenger — database schema (PostgreSQL)
 //
-// NOTE ON DATABASE ENGINE:
-// The sandbox execution environment has no PostgreSQL server or root access, so
-// this schema targets SQLite (file-based) via Prisma for local development and
-// the demo deployment. The schema is written with PostgreSQL-portable types and
-// avoids SQLite-only constructs. docs/deployment.md documents the exact steps
-// for switching `provider` to "postgresql" in production (the recommended
-// production engine), including index/relation verification.
-//
-// JSON-typed columns are stored as String (SQLite has no native JSON type);
-// repository helpers always serialize/deserialize them through zod-validated
-// boundaries. On PostgreSQL these columns should be migrated to `Json`.
+// PostgreSQL is the only supported database. JSON-typed columns use native
+// JSONB through Prisma `Json` columns, and all models/relations preserve the
+// original application contracts. Migrations live in prisma/migrations and are
+// created/applied with Prisma Migrate (`migrate dev` locally, `migrate deploy`
+// in production).
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -40,12 +34,12 @@ model User {
   role          String     @default("USER")
   suspendedAt   DateTime?
   suspendedReason String   @default("")
-  /// JSON: PrivacySettings — lastSeen, profilePhoto, onlineStatus, readReceipts visibility
-  privacyJson   String     @default("{}")
-  /// JSON: NotificationSettings
-  notifJson     String     @default("{}")
-  /// JSON: AppPreferences — theme, locale, aiConsent
-  prefsJson     String     @default("{}")
+  /// JSONB: PrivacySettings — lastSeen, profilePhoto, onlineStatus, readReceipts visibility
+  privacyJson   Json       @default("{}")
+  /// JSONB: NotificationSettings
+  notifJson     Json       @default("{}")
+  /// JSONB: AppPreferences — theme, locale, aiConsent
+  prefsJson     Json       @default("{}")
   deletedAt     DateTime?
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
@@ -76,8 +70,10 @@ model User {
   invitesCreated   GroupInvitation[]
   aiExecutions     AIExecution[]
 
-  @@index([username])
-  @@index([email])
+  @@index([role])
+  @@index([username(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_username_trgm_idx")
+  @@index([displayName(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_displayName_trgm_idx")
+  @@index([email(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_email_trgm_idx")
 }
 
 model Session {
@@ -96,7 +92,7 @@ model Session {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userId])
+  @@index([userId, revokedAt])
   @@index([expiresAt])
 }
 
@@ -132,8 +128,8 @@ model TwoFactorSecret {
   /// TOTP secret encrypted at rest with SERVER_ENCRYPTION_KEY (AES-256-GCM)
   encryptedData String
   enabled       Boolean  @default(false)
-  /// JSON: array of bcrypt-hashed recovery codes
-  recoveryJson  String   @default("[]")
+  /// JSONB: array of bcrypt-hashed recovery codes
+  recoveryJson  Json     @default("[]")
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -151,8 +147,8 @@ model Conversation {
   description  String    @default("")
   avatarFileId String?
   createdById  String?
-  /// JSON: GroupSettings — slowModeSeconds, publicJoin, whoCanPost, discussionOf
-  settingsJson String    @default("{}")
+  /// JSONB: GroupSettings — slowModeSeconds, publicJoin, whoCanPost, discussionOf
+  settingsJson Json      @default("{}")
   lastMessageAt DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
@@ -177,8 +173,8 @@ model ConversationMember {
   pinned           Boolean   @default(false)
   folderId         String?
   lastReadSeq      Int       @default(0)
-  /// JSON: per-conversation notification prefs
-  notifJson        String    @default("{}")
+  /// JSONB: per-conversation notification prefs
+  notifJson        Json      @default("{}")
   joinedAt         DateTime  @default(now())
   leftAt           DateTime?
 
@@ -187,8 +183,7 @@ model ConversationMember {
   folder       ChatFolder?    @relation(fields: [folderId], references: [id], onDelete: SetNull)
 
   @@unique([conversationId, userId])
-  @@index([userId])
-  @@index([conversationId])
+  @@index([userId, leftAt, archived])
 }
 
 model Message {
@@ -199,13 +194,13 @@ model Message {
   seq           Int       @unique
   type          String    @default("TEXT") // TEXT | IMAGE | VIDEO | VOICE | AUDIO | DOCUMENT | SYSTEM | POLL | CONTACT | LOCATION | CODE
   content       String    @default("")
-  /// JSON: message entities (bold/italic/code/link spans) — safe rendering data
-  entitiesJson  String    @default("[]")
+  /// JSONB: message entities (bold/italic/code/link spans) — safe rendering data
+  entitiesJson  Json      @default("[]")
   replyToId     String?
   forwardFromId String?
-  /// JSON: poll/contact/location payloads
-  payloadJson   String?
-  pinnedAt     DateTime?
+  /// JSONB: poll/contact/location payloads
+  payloadJson   Json?
+  pinnedAt      DateTime?
   viewCount     Int       @default(0)
   scheduledFor  DateTime?
   publishedAt   DateTime?
@@ -227,9 +222,11 @@ model Message {
   edits        MessageEdit[]
 
   @@index([conversationId, seq])
+  @@index([content(ops: raw("gin_trgm_ops"))], type: Gin, map: "Message_content_trgm_idx")
+  @@index([conversationId, pinnedAt])
   @@index([senderId])
   @@index([createdAt])
-  @@index([scheduledFor])
+  @@index([scheduledFor, publishedAt])
 }
 
 model MessageAttachment {
@@ -262,7 +259,6 @@ model MessageReaction {
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([messageId, userId, emoji])
-  @@index([messageId])
 }
 
 model MessageReadReceipt {
@@ -274,7 +270,6 @@ model MessageReadReceipt {
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([messageId, userId])
-  @@index([messageId])
 }
 
 model MessageDeliveryReceipt {
@@ -286,7 +281,6 @@ model MessageDeliveryReceipt {
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([messageId, userId])
-  @@index([messageId])
 }
 
 model MessageEdit {
@@ -380,14 +374,14 @@ model Notification {
   type      String // MESSAGE | MENTION | SECURITY | AI | SYSTEM
   title     String
   body      String    @default("")
-  /// JSON: navigation payload
-  dataJson  String    @default("{}")
+  /// JSONB: navigation payload
+  dataJson  Json      @default("{}")
   readAt    DateTime?
   createdAt DateTime  @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userId, readAt])
+  @@index([userId, readAt, createdAt])
   @@index([userId, createdAt])
 }
 
@@ -395,7 +389,7 @@ model PushSubscription {
   id        String   @id @default(cuid())
   userId    String
   endpoint  String   @unique
-  keysJson  String   @default("{}")
+  keysJson  Json     @default("{}")
   createdAt DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -464,8 +458,8 @@ model AIConversation {
   title        String   @default("New conversation")
   modelId      String?
   systemPrompt String?
-  /// JSON: context window settings
-  settingsJson String   @default("{}")
+  /// JSONB: context window settings
+  settingsJson Json     @default("{}")
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
   deletedAt    DateTime?
@@ -475,7 +469,7 @@ model AIConversation {
   messages AIMessage[]
   executions AIExecution[]
 
-  @@index([userId])
+  @@index([userId, deletedAt, updatedAt])
 }
 
 model AIMessage {
@@ -484,8 +478,8 @@ model AIMessage {
   role           String // user | assistant | system | tool
   content        String   @default("")
   model          String?
-  /// JSON: tool call requests/results
-  toolJson       String?
+  /// JSONB: tool call requests/results
+  toolJson       Json?
   tokensIn       Int      @default(0)
   tokensOut      Int      @default(0)
   createdAt      DateTime @default(now())
@@ -516,10 +510,10 @@ model AIExecution {
   userId          String
   conversationId  String?
   toolName        String
-  /// JSON: zod-validated arguments
-  argsJson        String   @default("{}")
+  /// JSONB: zod-validated arguments
+  argsJson        Json     @default("{}")
   status          String   @default("RUNNING") // RUNNING | SUCCEEDED | FAILED | DENIED | TIMEOUT
-  resultJson      String?
+  resultJson      Json?
   error           String?
   durationMs      Int      @default(0)
   createdAt       DateTime @default(now())
@@ -528,6 +522,7 @@ model AIExecution {
   conversation  AIConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
 
   @@index([userId, createdAt])
+  @@index([conversationId])
 }
 
 model UserAISettings {
@@ -536,7 +531,7 @@ model UserAISettings {
   defaultModelId  String?
   dailyTokenLimit Int      @default(100000)
   /// Explicit consent required before any private conversation content is sent
-  /// to an external AI provider. See docs/security.md § AI processing.
+  /// to an external AI provider. See docs/security.md — AI processing.
   providerConsent Boolean  @default(false)
   retentionDays   Int      @default(30)
   allowTools      Boolean  @default(true)
@@ -558,14 +553,15 @@ model AuditLog {
   targetId  String?
   ip        String   @default("")
   userAgent String   @default("")
-  /// JSON: non-sensitive metadata (never credentials or message content)
-  metaJson  String   @default("{}")
+  /// JSONB: non-sensitive metadata (never credentials or message content)
+  metaJson  Json     @default("{}")
   createdAt DateTime @default(now())
 
   user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([userId, createdAt])
   @@index([action, createdAt])
+  @@index([createdAt])
 }
 
 model Report {
@@ -583,12 +579,13 @@ model Report {
 
   reporter User @relation(fields: [reporterId], references: [id], onDelete: Cascade)
 
+  @@index([reporterId])
   @@index([targetType, targetId])
   @@index([status, createdAt])
 }
 
 // ---------------------------------------------------------------------------
-// Reserved for the E2EE subsystem (NOT ACTIVE — see docs/security.md § E2EE).
+// Reserved for the E2EE subsystem (NOT ACTIVE — see docs/security.md — E2EE).
 // These tables exist so the future subsystem does not require a destructive
 // migration, but no code path writes or reads them today. The application does
 // NOT claim end-to-end encryption.
@@ -623,8 +620,8 @@ model Subscription {
   userId    String
   plan      String    @default("free") // free | plus | business
   status    String    @default("active") // active | past_due | canceled
-  /// JSON: plan limits snapshot (token quotas, upload limits)
-  limitsJson String   @default("{}")
+  /// JSONB: plan limits snapshot (token quotas, upload limits)
+  limitsJson Json     @default("{}")
   renewsAt  DateTime?
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
