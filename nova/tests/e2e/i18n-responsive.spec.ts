@@ -53,7 +53,7 @@ test.describe("i18n, themes and responsive layout", () => {
     const user = await createUser({ prefix: "setrtl", displayName: "RTL Owner" });
     await db.user.update({
       where: { id: user.id },
-      data: { prefsJson: JSON.stringify({ locale: "fa", theme: "light" }) },
+      data: { prefsJson: { locale: "fa", theme: "light" } },
     });
     await openWorkspace(page, user.id);
     await expect

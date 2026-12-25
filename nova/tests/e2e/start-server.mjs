@@ -1,33 +1,44 @@
 /**
  * E2E server launcher used by Playwright's `webServer`.
  *
- * - Copies the tracked SQLite database into `.e2e-tmp/` so tests never touch
- *   `db/custom.db`.
+ * - Resets/migrates the isolated PostgreSQL E2E database using Prisma
+ *   Migrate (`migrate reset`), never touching the development database.
  * - Uses an isolated local uploads directory.
  * - Starts a tiny in-process SMTP sink so registration / password-reset emails
  *   (and their links) can be verified end-to-end without external services.
  * - Launches the production Next.js + WebSocket server through `scripts/run.mjs`
  *   (which loads `.env` while letting these ambient variables win).
  */
-import { copyFileSync, existsSync, mkdirSync, rmSync, appendFileSync } from "node:fs";
+import { execSync } from "node:child_process";
+import { mkdirSync, rmSync, appendFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { spawn } from "node:child_process";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deriveTestDatabaseUrl } from "../test-db-url.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const tmpDir = resolve(root, ".e2e-tmp");
-const dbTarget = resolve(tmpDir, "e2e.db");
-const sourceDb = resolve(root, "..", "db", "custom.db");
 const uploadsDir = resolve(tmpDir, "uploads");
 const emailsFile = resolve(tmpDir, "emails.jsonl");
 
 rmSync(tmpDir, { recursive: true, force: true });
 mkdirSync(uploadsDir, { recursive: true });
-copyFileSync(sourceDb, dbTarget);
-for (const suffix of ["-wal", "-shm"]) {
-  if (existsSync(sourceDb + suffix)) copyFileSync(sourceDb + suffix, dbTarget + suffix);
+
+// Reset and migrate the isolated PostgreSQL E2E database (schema only; tests
+// create their own users and server.js bootstraps the super admin).
+const e2eUrl = deriveTestDatabaseUrl("e2e");
+try {
+  execSync("npx prisma migrate reset --force --skip-generate --skip-seed", {
+    cwd: root,
+    env: { ...process.env, NODE_ENV: "test", DATABASE_URL: e2eUrl, DIRECT_URL: e2eUrl },
+    stdio: "pipe",
+    shell: process.platform === "win32" ? process.env.ComSpec ?? "cmd.exe" : "/bin/sh",
+  });
+} catch {
+  console.error("Failed to reset/migrate the E2E PostgreSQL test database. Ensure PostgreSQL is running and DATABASE_URL is a valid PostgreSQL URL.");
+  process.exit(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -244,7 +255,8 @@ const cronSecret = "e2e-cron-secret-0123456789";
 const envArgs = [
   "NODE_ENV=production",
   `PORT=${port}`,
-  `DATABASE_URL=file:${dbTarget.replace(/\\/g, "/")}`,
+  `DATABASE_URL=${e2eUrl}`,
+  `DIRECT_URL=${e2eUrl}`,
   `APP_URL=${baseUrl}`,
   `STORAGE_DRIVER=local`,
   `STORAGE_LOCAL_DIR=${uploadsDir.replace(/\\/g, "/")}`,
@@ -260,6 +272,7 @@ const envArgs = [
   "SUPER_ADMIN_USERNAME=e2e_superadmin",
   "SUPER_ADMIN_NAME=E2E Super Admin",
   "SUPER_ADMIN_PASSWORD=E2eSuperAdmin!Pass2026",
+  "SERVER_ENCRYPTION_KEY=e2e_encryption_key_0123456789abcdef0123456789abcdef",
 ];
 
 const child = spawn(

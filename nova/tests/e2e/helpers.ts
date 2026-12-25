@@ -5,12 +5,13 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { hash } from "@node-rs/argon2";
 import * as OTPAuth from "otpauth";
+import { deriveTestDatabaseUrl } from "../test-db-url.mjs";
 
 export const E2E_PORT = process.env.E2E_PORT || "3105";
 export const BASE_URL = `http://localhost:${E2E_PORT}`;
 export const CRON_SECRET = "e2e-cron-secret-0123456789";
-export const DB_FILE = resolve(process.cwd(), ".e2e-tmp", "e2e.db");
-export const DB_URL = `file:${DB_FILE.replace(/\\/g, "/")}`;
+/** Isolated PostgreSQL E2E database (E2E_DATABASE_URL or DATABASE_URL + `_e2e`). */
+export const DB_URL = deriveTestDatabaseUrl("e2e");
 export const EMAILS_FILE = resolve(process.cwd(), ".e2e-tmp", "emails.jsonl");
 export const DEFAULT_PASSWORD = "E2ePassword!234";
 export const SUPER_ADMIN_EMAIL = "e2e-admin@nova.test";

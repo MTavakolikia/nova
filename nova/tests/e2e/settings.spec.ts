@@ -87,7 +87,7 @@ test.describe("settings", () => {
 
     const privacyOf = async () => {
       const row = await db.user.findUniqueOrThrow({ where: { id: user.id }, select: { privacyJson: true } });
-      return JSON.parse(row.privacyJson || "{}") as Record<string, unknown>;
+      return (row.privacyJson ?? {}) as Record<string, unknown>;
     };
 
     await page.getByLabel("Who can see my last seen").selectOption("contacts");
@@ -124,7 +124,7 @@ test.describe("settings", () => {
     await page.getByRole("tab", { name: "Notifications" }).click();
     const notifOf = async () => {
       const row = await db.user.findUniqueOrThrow({ where: { id: user.id }, select: { notifJson: true } });
-      return JSON.parse(row.notifJson || "{}") as Record<string, unknown>;
+      return (row.notifJson ?? {}) as Record<string, unknown>;
     };
     const preview = page.getByRole("switch", { name: "Message preview in notifications" });
     await expect(preview).toHaveAttribute("aria-checked", "false");
@@ -152,7 +152,7 @@ test.describe("settings", () => {
     await expect
       .poll(async () => {
         const row = await db.user.findUniqueOrThrow({ where: { id: user.id }, select: { prefsJson: true } });
-        return (JSON.parse(row.prefsJson || "{}") as Record<string, unknown>).theme;
+        return ((row.prefsJson ?? {}) as Record<string, unknown>).theme;
       })
       .toBe("dark");
 
@@ -180,7 +180,7 @@ test.describe("settings", () => {
     await expect
       .poll(async () => {
         const row = await db.user.findUniqueOrThrow({ where: { id: user.id }, select: { prefsJson: true } });
-        return (JSON.parse(row.prefsJson || "{}") as Record<string, unknown>).locale;
+        return ((row.prefsJson ?? {}) as Record<string, unknown>).locale;
       })
       .toBe("fa");
 

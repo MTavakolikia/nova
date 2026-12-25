@@ -13,7 +13,7 @@ export default defineConfig({
     testTimeout: 60000,
     hookTimeout: 120000,
     pool: "forks",
-    // Run files sequentially: they share one SQLite database.
+    // Run files sequentially: they share one isolated PostgreSQL test database.
     fileParallelism: false,
     sequence: { concurrent: false },
   },
