@@ -32,7 +32,7 @@ Nova is a **single-origin full-stack application** written in TypeScript. It has
 
 1. **Web client** — Next.js App Router + React 19, Zustand for client state, TanStack Query for server state, a single shared WebSocket client for real-time events.
 2. **Server** — a custom Node.js HTTP server that serves both Next.js routes/APIs and the WebSocket hub on **one port** (`3000`), plus an in-process scheduler for background jobs.
-3. **Persistence & integrations** — Prisma + SQLite (dev) / PostgreSQL (production path), local or S3-compatible file storage, SMTP email, and pluggable AI provider adapters.
+3. **Persistence & integrations** — Prisma ORM + **PostgreSQL 17+** (the only supported database), local or S3-compatible file storage, SMTP email, and pluggable AI provider adapters.
 
 Everything a user can do (send a message, join a group, call an AI tool) is **authorized server-side**. Clients never decide permissions; the server's policy layer is the single source of truth.
 
@@ -46,7 +46,7 @@ Everything a user can do (send a message, join a group, call an AI tool) is **au
 | Frontend | Next.js 16 (App Router), React 19, Tailwind CSS v4, Radix UI, Framer Motion |
 | Real-time | Native `ws` hub (`server/ws/hub.mjs`) on the same port as HTTP |
 | API | Next.js route handlers wrapped by `withApi` (validation, rate limits, auth) |
-| Database | Prisma ORM; SQLite for local dev, PostgreSQL migration path for production |
+| Database | Prisma ORM + PostgreSQL 17+ only (native JSONB, query-driven indexes; SQLite/file URLs rejected) |
 | Auth | Custom session auth: Argon2id, hashed opaque session tokens, optional TOTP 2FA |
 | AI | Provider adapters: built-in managed provider, OpenAI, OpenRouter, Gemini (OpenAI-compatible), Anthropic |
 | Storage | Local filesystem or S3-compatible object storage (SigV4) |
@@ -94,7 +94,7 @@ flowchart TB
     end
 
     subgraph Data["Persistence & external"]
-        DB[("SQLite (dev) /<br/>PostgreSQL (prod)")]
+        DB[("PostgreSQL 17+")]
         FS[("Local uploads /<br/>S3 bucket")]
         SMTP["SMTP"]
         LLM["External AI providers"]
@@ -319,7 +319,7 @@ erDiagram
     ChatFolder ||--o{ ConversationMember : groups
 ```
 
-Schema details live in [`prisma/schema.prisma`](prisma/schema.prisma). JSON-typed columns are stored as `String` on SQLite and always serialized through zod-validated helpers (ready to migrate to `Json` on PostgreSQL).
+Schema details live in [`prisma/schema.prisma`](prisma/schema.prisma). JSON model fields are native PostgreSQL `jsonb` columns (`Prisma Json`), always serialized through validated helpers (`jsonInput` / parse helpers). See [`docs/postgresql-migration.md`](docs/postgresql-migration.md).
 
 ### Project map
 
@@ -327,7 +327,7 @@ Schema details live in [`prisma/schema.prisma`](prisma/schema.prisma). JSON-type
 nova/
 ├─ server.js               Custom Node server: HTTP + WS + scheduler + super-admin bootstrap
 ├─ server/ws/              WebSocket hub (plain ESM): auth, rooms, presence, fan-out
-├─ prisma/schema.prisma    Database schema (SQLite dev → PostgreSQL prod path)
+├─ prisma/schema.prisma    PostgreSQL schema + migrations (only supported database)
 ├─ src/
 │  ├─ app/
 │  │  ├─ (auth)/           Login, register, verify, reset, forgot password
@@ -399,10 +399,12 @@ nova/
 npm install
 
 # 2. Configure environment
-cp .env.example .env          # then edit — generate SERVER_ENCRYPTION_KEY: openssl rand -hex 32
+cp .env.example .env          # set SERVER_ENCRYPTION_KEY (openssl rand -hex 32),
+                              # CRON_SECRET and matching PostgreSQL credentials
 
-# 3. Create the database (SQLite locally; see docs/deployment.md for PostgreSQL)
-npm run db:push
+# 3. Start PostgreSQL 17+ (Docker Compose) and apply migrations
+npm run db:up                 # docker compose up -d postgres (loopback-only port)
+npm run db:migrate            # prisma migrate dev (DIRECT_URL preferred)
 
 # 4. Seed demo data (optional)
 npm run db:seed               # alice@nova.demo / bob@nova.demo / carol@nova.demo — password: NovaDemo!2026x
@@ -410,6 +412,10 @@ npm run db:seed               # alice@nova.demo / bob@nova.demo / carol@nova.dem
 # 5. Run
 npm run dev                   # http://localhost:3000 — pages + REST API + WebSocket (/ws) on one port
 ```
+
+No Docker? Point `DATABASE_URL` (and optional `DIRECT_URL`) at any PostgreSQL 17+
+server, then run `npm run db:deploy` (or `db:migrate`). SQLite/file URLs are
+rejected at startup; there is no SQLite fallback. See [docs/deployment.md](docs/deployment.md).
 
 ---
 
@@ -423,8 +429,12 @@ npm run dev                   # http://localhost:3000 — pages + REST API + Web
 | `npm run lint` | ESLint (flat config) |
 | `npm test` | Vitest unit, integration, and security suites |
 | `npm run test:e2e` | Playwright end-to-end suite (needs built app + Google Chrome) |
-| `npm run db:push` / `db:migrate` / `db:deploy` | Schema sync / dev migrations / production migrations |
-| `npm run db:seed` | Demo data (idempotent) |
+| `npm run db:up` / `db:down` | Start/stop Docker Compose PostgreSQL 17 |
+| `npm run db:migrate` / `db:deploy` | Dev migrations (`prisma migrate dev`) / production migrations (`prisma migrate deploy`) |
+| `npm run db:check` / `db:verify` / `db:inspect` | Connectivity/migration check / strict schema+FK+index audit / row counts, indexes, extensions, size |
+| `npm run db:seed` | Demo data (idempotent, PostgreSQL fail-fast) |
+| `npm run db:backup` / `db:restore` | Verified `pg_dump` backup (optional AES-256-GCM encryption, retention) / checksum-verified restore |
+| `npm run test:e2e` | Playwright E2E on an isolated PostgreSQL E2E database |
 
 ---
 
@@ -432,7 +442,8 @@ npm run dev                   # http://localhost:3000 — pages + REST API + Web
 
 All variables are documented with examples in [`.env.example`](.env.example). Highlights:
 
-- **Required:** `DATABASE_URL`, `SERVER_ENCRYPTION_KEY` (32+ bytes)
+- **Required:** `DATABASE_URL` (PostgreSQL URL), `SERVER_ENCRYPTION_KEY` (32+ bytes); `DIRECT_URL` is optional and used for migrations/backups when `DATABASE_URL` points at a pooler
+- **Optional database tuning:** `DB_CONNECTION_LIMIT`, `DB_POOL_TIMEOUT_SECONDS`, `DB_CONNECT_TIMEOUT_SECONDS`; `BACKUP_ENCRYPTION_KEY`, `BACKUP_RETENTION_DAYS` for backups
 - **Super admin (required in production):** `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_USERNAME`, `SUPER_ADMIN_PASSWORD` (12–128 chars) provision or promote the super admin on startup; `SUPER_ADMIN_NAME` is optional. The password is Argon2id-hashed at rest, and changing it revokes existing sessions.
 - **AI providers (optional):** the built-in managed provider needs no key; set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` to enable more. Keys are server-side only and never reach the browser bundle or logs.
 - **Storage (optional):** `STORAGE_DRIVER=local` (default) or `s3` (S3-compatible driver with SigV4 signing; see `docs/deployment.md`)
@@ -459,7 +470,7 @@ The Playwright suite lives in `tests/e2e/` and runs against the production build
 
 `tests/e2e/start-server.mjs` starts the production server on an isolated port (`3105` by default, override with `E2E_PORT`) with:
 
-- a temporary copy of the SQLite database in `.e2e-tmp/` and an isolated uploads directory, so `db/custom.db` and real uploads are never mutated;
+- an isolated PostgreSQL E2E database (derived from `E2E_DATABASE_URL` or `DATABASE_URL` with `_e2e` appended, reset/migrated with `prisma migrate reset` before startup) and an isolated uploads directory, so the development/production database is never mutated;
 - an in-process SMTP sink capturing verification, password-reset, and invite emails to `.e2e-tmp/emails.jsonl`;
 - a mock OpenAI-compatible streaming upstream so AI streaming and stop-generation are tested without external credentials or network calls.
 
@@ -473,13 +484,13 @@ Coverage spans auth/2FA/password reset, messaging lifecycle (attachments, drafts
 flowchart LR
     U["Users"] --> N["nginx reverse proxy<br/>TLS termination"]
     N --> A["Nova app container<br/>Node :3000 (HTTP + WS)"]
-    A --> V[("Persistent volume<br/>SQLite + uploads")]
+    A --> V[("PostgreSQL 17+<br/>named volume + uploads")]
     A -. optional .-> S3[("S3-compatible storage")]
     A -. optional .-> SMTP["SMTP provider"]
     A -. optional .-> LLM["AI providers"]
 ```
 
-Docker and Docker Compose files (`Dockerfile`, `docker-compose.yml`) plus an nginx reverse-proxy configuration (`infrastructure/nginx/`) and a GitHub Actions CI pipeline (`.github/workflows/ci.yml`) are included. Full instructions — including the PostgreSQL migration path for production — are in [docs/deployment.md](docs/deployment.md).
+Docker and Docker Compose files (`Dockerfile`, `docker-compose.yml`) plus an nginx reverse-proxy configuration (`infrastructure/nginx/`) and a GitHub Actions CI pipeline (`.github/workflows/ci.yml`) are included. Full instructions — including the PostgreSQL 17+ stack, migrations, connection pool, and backups — are in [docs/deployment.md](docs/deployment.md), [docs/postgresql-migration.md](docs/postgresql-migration.md), and [docs/database-backup-recovery.md](docs/database-backup-recovery.md).
 
 ---
 
@@ -513,5 +524,7 @@ flowchart TB
 | [docs/implementation-status.md](docs/implementation-status.md) | Verified test/build/migration results, feature status matrix, known debt and limitations |
 | [docs/security.md](docs/security.md) | Threat model, controls per OWASP area, honest E2EE status, AI security |
 | [docs/api.md](docs/api.md) | REST + WebSocket API contracts |
-| [docs/deployment.md](docs/deployment.md) | Local dev, Docker, VPS, managed hosting, PostgreSQL migration, backups |
+| [docs/deployment.md](docs/deployment.md) | Local dev, Docker Compose PostgreSQL, VPS, managed hosting, env vars, CI, operations |
+| [docs/postgresql-migration.md](docs/postgresql-migration.md) | PostgreSQL-only schema/index/query design, fail-fast env, legacy SQLite data migration record, benchmarks |
+| [docs/database-backup-recovery.md](docs/database-backup-recovery.md) | `pg_dump`/`pg_restore` backups, encryption, retention, restore tests, off-site storage |
 | [docs/limitations.md](docs/limitations.md) | Known limitations and unimplemented areas, stated honestly |

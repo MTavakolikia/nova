@@ -21,8 +21,8 @@
 │  └──────────────────────────────────┬──────────────────────────┘  │
 └─────────────────────────────────────┼─────────────────────────────┘
                           ┌───────────┴────────────┐
-                          │  SQLite (dev) /        │
-                          │  PostgreSQL (prod path)│
+                          │  PostgreSQL 17+        │
+                          │  (only database)│
                           └────────────────────────┘
 ```
 
@@ -87,7 +87,7 @@ Next route handlers cannot own long-lived timers across restarts, so `server.js`
 
 ## 6. Database design
 
-Prisma schema in `prisma/schema.prisma`. Entity groups:
+**Location:** `prisma/schema.prisma` (PostgreSQL 17+ only; SQLite/file URLs are rejected at startup). Entity groups:
 
 - **Identity:** `User`, `Session` (hashed opaque tokens), `Device`, `VerificationToken`, `TwoFactorSecret` (AES-256-GCM), `EncryptionIdentity`/`DeviceKey` (reserved — see security doc)
 - **Conversations:** `Conversation` (PRIVATE/GROUP/CHANNEL/SAVED), `ConversationMember` (role + per-user settings), `Message` (global `seq`, reply/forward graph), `MessageAttachment`, `MessageReaction`, `MessageReadReceipt`, `MessageDeliveryReceipt`, `MessageEdit`, `MessageDraft`, `GroupInvitation`
@@ -98,11 +98,12 @@ Prisma schema in `prisma/schema.prisma`. Entity groups:
 
 Design decisions:
 - Per-user conversation state (muted/pinned/archived/folder/lastReadSeq) lives on `ConversationMember`, not on the message stream — no derived-data duplication.
-- Message ordering uses one globally allocated `seq` (SQLite has no sequence primitive; PostgreSQL migration can switch to a true sequence). Cursor pagination keys on it.
+- **Infrastructure** is PostgreSQL-only: Prisma ORM against PostgreSQL 17+ with native `jsonb` columns, one `PrismaClient` per process (hot-reload safe via `globalThis`), bounded pool/timeouts from env, and fail-fast startup validation.
+- Message ordering uses one globally allocated `seq`: `sendMessage` allocates the next value inside a transaction under `pg_advisory_xact_lock(734213004, 101)` so concurrent writers and multiple app instances cannot collide; the unique constraint is a second safety net. The lock releases on commit/rollback. Cursor pagination keys on `(conversationId, seq)`.
 - Read/delivery receipts are relation tables with composite keys — idempotent via unique constraints.
-- JSON columns (settings, privacy, notification prefs) are String today (SQLite has no JSON type) and are always read/written through zod-validated helpers; on PostgreSQL migrate them to `Json`.
+- JSON columns (settings, privacy, notification prefs, payloads, AI tool metadata) are PostgreSQL `jsonb` (`Prisma Json`), always read/written through zod-validated helpers; nullable JSON is cleared with `Prisma.DbNull`.
 - Soft deletion: users and messages (`deletedAt`); conversations on owner-leave with no successors.
-- Indexes cover the hot paths: `(conversationId, seq)` for history, `(userId)` for member lookups, `(userId, createdAt)` for usage aggregation.
+- Query-driven indexes cover hot paths: `(conversationId, seq)` for history cursor pagination, `(userId, leftAt, archived)` for membership lookups, `(userId, deletedAt, updatedAt)` for AI history, `(userId, createdAt)` for usage, `(userId, readAt, createdAt)` for notifications, trigram GIN indexes for case-insensitive substring search (`Message.content`, user/file names), and a partial GIN index on `Notification.dataJson` (`WHERE "readAt" IS NULL`) for JSONB reminder checks. Plans were inspected with `EXPLAIN (ANALYZE, BUFFERS)`; measured results are in `docs/postgresql-migration.md`.
 
 ## 7. Frontend architecture
 
@@ -114,8 +115,8 @@ Design decisions:
 
 ## 8. Engineering decisions & assumptions
 
-1. **Custom session auth instead of Better/Auth.js.** The sandbox runs SQLite with no Redis; the mature auth libraries assume PostgreSQL/Redis adapters. A hand-rolled implementation keeps every listed feature (verification, reset, TOTP, rotation, revocation, device management) with full auditability. See docs/security.md for the controls; swapping in Better Auth later is isolated to the `src/server/auth` module.
+1. **Custom session auth instead of Auth.js.** The app owns its session lifecycle (verification, reset, TOTP, rotation, revocation, device management) with Argon2id hashing and hashed opaque tokens. A self-contained implementation avoids external auth-service coupling while keeping full auditability. See docs/security.md for the controls; swapping in Auth.js later is isolated to the `src/server/auth` module.
 2. **Single Node process serves HTTP + WS.** Matches the sandbox gateway (only port 3000) and removes CORS/multi-port complexity. The WS hub is cleanly separable if a dedicated service is preferred later.
-3. **In-memory adapters for rate limits/jobs** with Redis-shaped interfaces. Single-instance only — enforced by documentation and the deployment guide.
-4. **`seq` allocation inside a transaction** rather than an auto-increment column, so ordering is correct on SQLite and portable to PostgreSQL.
+3. **In-memory adapters for rate limits/jobs** with Redis-shaped interfaces. Single-instance only — enforced by documentation and the deployment guide. PostgreSQL supports multiple API instances for transactional correctness, but presence/rate-limit state stays per process until Redis adapters exist.
+4. **`seq` allocation inside a transaction** under a PostgreSQL transaction-scoped advisory lock rather than an auto-increment column; ordering is global across concurrent writers and lock lifetimes are tied to commit/rollback.
 5. **Notification previews** are minimized (no private-message content in non-private titles, "You have a new message" for DMs) to reduce sensitive-data exposure in notification surfaces.

@@ -1,6 +1,6 @@
 # Nova — Implementation Status
 
-**Verification date:** 2026-12-24 (local Windows workspace).
+**Verification date:** 2026-12-25 (local Windows workspace).
 This document records what is implemented, what was actually verified, and what
 is intentionally not implemented. Update it when measurements or status change.
 
@@ -9,14 +9,18 @@ is intentionally not implemented. Update it when measurements or status change.
 | Check | Command | Result |
 | --- | --- | --- |
 | TypeScript (strict) | `npm run typecheck` | Pass — 0 errors |
-| ESLint | `npm run lint` | Pass — 0 errors, 28 warnings (mostly pre-existing React hook warnings in settings/AI panels and unused server/test vars) |
-| Unit + integration + security | `npm test` | Pass — 9 files, 90 tests |
+| ESLint | `npm run lint` | Pass — 0 errors, 29 warnings (mostly pre-existing React hook warnings in settings/AI panels and unused server/test vars) |
+| Unit + integration + security | `npm test` | Pass — 10 files, 103 tests on an isolated PostgreSQL test database |
 | Production build | `npm run build` | Pass — includes `/`, `/login`, `/app`, `/api/folders`, `/api/messages/bulk`, `/api/health/live`, `/api/health/ready`, `/robots.txt`, `/sitemap.xml` |
-| End-to-end (Playwright, production build) | `npm run test:e2e` | Pass — 10 specs, 47 tests in 55.4s (final run after nodemailer 11 upgrade and CI config changes) |
-| Prisma schema/migrations | `npx prisma validate`, `npx prisma migrate deploy` (fresh SQLite), `npx prisma migrate diff --from-migrations ... --exit-code` | Pass — both migrations apply; no schema drift |
+| End-to-end (Playwright, production build) | `npm run test:e2e` | Pass — 10 specs, 47 tests in 54.6s (Chrome, isolated PostgreSQL E2E database reset/migrated before startup) |
+| Prisma schema/migrations | `npx prisma validate`, `npm run db:deploy`, `npx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma --exit-code` | Pass — 3 PostgreSQL migrations apply; diff reports `No difference detected` (exit code 0) |
+| PostgreSQL schema/data verification | `npm run db:verify` | Pass — 34 tables (33 application tables + `_prisma_migrations`), 79 rows, 3 migrations, 93 indexes, 41 foreign keys, extensions `pg_trgm` and `plpgsql` |
+| Legacy SQLite → PostgreSQL data migration | `node scripts/migrate-sqlite-to-postgres.mjs ...` | Pass — 79/79 rows across 33 tables, 34 primary keys, 17 unique indexes, 41 foreign keys and 6/6 performance indexes verified; idempotent rerun passed; source `db/custom.db` removed after backup/restore verification |
+| PostgreSQL backup/restore | `npm run db:backup -- --verify` and `npm run db:restore -- ...` | Pass — plain and AES-256-GCM encrypted backups restore-tested into temporary databases with manifest `restoreVerified=true` and matching row counts; final verified backup retained outside the repository |
+| PostgreSQL benchmarks | `node scripts/benchmark-postgres.mjs` | Measured on local PostgreSQL 17.12 — auth ~2.1 ms, listing ~15.0 ms, pagination ~4.8 ms, search ~14.7 ms, AI history list ~5.5 ms, concurrent writes 46.4 ops/s (100/100 distinct seqs); full methodology/plans in `docs/postgresql-migration.md` §7 (not a production SLA) |
 | Dependency audit | `npm audit --omit=dev --audit-level=high` | 4 high advisories remain, all transitive via Prisma 6 CLI/config (`deepmerge-ts`, `effect`); nodemailer upgraded to 11.1.0 and verified via E2E SMTP flows |
 | Lighthouse CI (local, 3 runs on `/` at port 3100) | `npx @lhci/cli@0.18.0 autorun` | All assertions pass — Performance 97, Accessibility 100, Best Practices 96, SEO 100; LCP 2.56s median, CLS 0.000, TBT 22–28ms |
-| CI workflow on GitHub Actions | `.github/workflows/ci.yml` | Configured (`quality`, `e2e`, `lighthouse`, `audit`, `docker`); not yet executed on GitHub from this local workspace |
+| CI workflow on GitHub Actions | `.github/workflows/ci.yml` | Configured with PostgreSQL 17 service (`quality`, `e2e`, `lighthouse`, `audit`, `docker`); not yet executed on GitHub from this local workspace, and Docker was unavailable locally |
 
 > LCP target in the brief is < 2.5s. The measured Lighthouse mobile-emulated median is ~2.56s (performance score 97), so the score targets are met but the LCP target is narrowly missed and is tracked as a follow-up rather than claimed as met.
 
@@ -43,22 +47,27 @@ is intentionally not implemented. Update it when measurements or status change.
 | CI pipeline | Implemented (configured) | Install, prisma validation/migrations, typecheck, lint, tests, build, E2E, Lighthouse CI, audit, Docker build |
 | Message virtualization | Not implemented | Loaded window is bounded (~50/page); full DOM rendering remains, documented limitation |
 | Visual regression tests | Not implemented | No screenshot baseline suite yet (roadmap "Next") |
-| Database-backed load/performance benchmarks | Not implemented | Only Lighthouse budgets configured; no fabricated numbers |
+| Database-backed load/performance benchmarks | Implemented (measured locally) | `scripts/benchmark-postgres.mjs` covered auth/listing/pagination/writes/unread/search/JSONB/AI history/concurrent writes with EXPLAIN; results in `docs/postgresql-migration.md` §7 |
 | Web Push delivery | Not implemented | Schema reserved only |
 | Redis scale-out adapters | Not implemented | In-process rate limits/WS hub/scheduler; single replica documented |
 | OAuth sign-in | Not implemented | Email/password + TOTP 2FA + sessions implemented |
 | Voice/video calls | Not implemented | Calls view states unavailable |
 | End-to-end encryption (E2EE) | Not implemented and not claimed | Server can read content; UI/docs state this explicitly |
 | Malware scanner | Boundary only | Structural/magic-byte checks; `MALWARE_SCAN_URL` integration requires external scanner |
-| Prisma 7 / PostgreSQL production track | Not implemented | SQLite schema + documented PostgreSQL migration path |
+| PostgreSQL 17+ database | Implemented (verified) | PostgreSQL-only runtime, native JSONB, query-driven indexes, Prisma migrations, legacy SQLite migration, backup/restore, tests/E2E/CI configured against isolated PostgreSQL databases |
+| Prisma 7 upgrade | Not implemented | Transitive Prisma 6 CLI/config advisories remain; tracked in roadmap |
 
 ## 3. Test coverage summary
 
 - **Unit (5 files, 25 tests):** i18n parity, navigation `safeNextPath`
   open-redirect cases, password hashing, rate limiting, storage helpers.
-- **Integration (2 files, 15 tests):** messaging services (10) and new feature
-  routes (5) — folder CRUD/ownership/limit, bulk delete/forward authorization
-  and caps, health/live/ready responses, upload MIME derived from extension.
+- **Integration (3 files, 28 tests):** messaging services (10), feature routes
+  (6: folder CRUD/ownership/limit, bulk delete/forward authorization and caps,
+  health/live/ready responses, upload MIME derived from extension, AI history
+  listing), and PostgreSQL database reliability (12: URL validation/fail-fast,
+  pool/timeouts, `DIRECT_URL`, singleton/hot reload, PG 17 metadata, JSONB
+  round-trip/`Prisma.DbNull`/JSONB `?`, transaction rollback, advisory-lock
+  concurrent `seq`, case-insensitive search).
 - **Security (2 files, 50 tests):** IDOR/BOLA, cross-user search leakage,
   privilege escalation, CSRF/content-type enforcement, brute-force limits,
   session revocation, admin authorization/audit, field encryption at rest, file
@@ -113,8 +122,14 @@ is intentionally not implemented. Update it when measurements or status change.
 9. **Malware scanning.** Upload signature and extension checks run, but no
    antivirus engine ships; `MALWARE_SCAN_URL` must be configured for production
    scanning.
-10. **In-memory/LIKE search on SQLite.** Persian text search works without
-    stemming/normalization; PostgreSQL `tsvector` is the documented path.
-11. **Generated artifacts and local DB.** `db/custom.db` is tracked and used as
-    the E2E source copy; E2E copies it into `.e2e-tmp` so tests do not mutate it.
-    Do not commit unrelated local database diffs.
+10. **PostgreSQL search is substring-based.** Message search uses parameterized
+    case-insensitive `ILIKE` over the caller's conversation scope, accelerated
+    by `pg_trgm` GIN indexes. Persian text search works without stemming,
+    ranking, or normalization; `tsvector`/full-text search remains a future
+    enhancement.
+11. **Operational verification boundaries.** Docker was unavailable in this
+    workspace, so `docker compose up`/image build were not executed locally
+    (compose and CI configuration are provided); PgBouncer was not deployed or
+    verified and remains a documented evaluation path. Local PostgreSQL runtime
+    data, uploads, and `backups/` are git-ignored; never commit local database
+    backups or `.env`.

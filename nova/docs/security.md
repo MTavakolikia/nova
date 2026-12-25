@@ -9,7 +9,7 @@ Browser (untrusted) ──HTTPS/WSS──▶ Edge/reverse proxy ──▶ Nova N
                                                             │
                     ┌───────────────────────────────────────┤
                     │             │             │            │
-                SQLite/PG      Storage      AI providers   Scheduler
+                PostgreSQL       Storage      AI providers   Scheduler
                 (trusted,     (private,     (external,     (trusted,
                  encrypted)    authorized)   untrusted)     secret-auth)
 ```
@@ -38,7 +38,7 @@ Browser (untrusted) ──HTTPS/WSS──▶ Edge/reverse proxy ──▶ Nova N
 | T14 | Secret exposure | Provider keys and `SERVER_ENCRYPTION_KEY` only in server env; never logged, never serialized to clients; provider error scrubbing; `.env` git-ignored, `.env.example` placeholders only |
 | T15 | SSRF | No user-supplied URLs are fetched server-side (link previews are not implemented — see limitations); scan/webhook endpoints come from server env only |
 | T16 | DoS / resource exhaustion | Global + scoped rate limits on every route; body-size gates at the server and route level; WS message caps; pagination limits everywhere (max 100); AI daily token quotas |
-| T17 | Data at rest | TOTP secrets encrypted with AES-256-GCM (auth-tag verified); passwords Argon2id; session tokens hashed; file checksums recorded |
+| T17 | Data at rest | TOTP secrets encrypted with AES-256-GCM (auth-tag verified); passwords Argon2id; session tokens hashed; file checksums recorded; backup artifacts optionally AES-256-GCM encrypted (`BACKUP_ENCRYPTION_KEY`) and verified via SHA-256 manifests |
 | T18 | Account takeover recovery | Password reset via single-use hashed 1-hour tokens; resets revoke **all** sessions; recovery codes hashed, single-use |
 
 ## 3. OWASP Top 10 (2021) mapping
@@ -80,11 +80,11 @@ Explicitly never logged: passwords, session tokens, cookies, API keys, private m
 ## 7. Production hardening checklist
 
 - [x] Configure real SMTP (`SMTP_HOST` …) — nodemailer transport shipped (`docs/deployment.md`).
-- [ ] Move to PostgreSQL with least-privilege credentials and TLS (schema migration path documented).
+- [x] Run on PostgreSQL 17+ with least-privilege credentials and TLS (PostgreSQL-only runtime; see `docs/postgresql-migration.md` and `docs/deployment.md`).
 - [ ] Configure Redis adapters for rate limits, pub/sub fan-out, and job coordination (multi-instance requirement; not wired yet).
 - [ ] Configure an external malware scanner (`MALWARE_SCAN_URL`).
 - [ ] Run behind a TLS-terminating proxy (nginx sample provided) with `Secure` cookies active (automatic in production NODE_ENV) and `TRUST_PROXY=true` only when the proxy overwrites forwarding headers.
 - [ ] Set `CRON_SECRET` (required in production); the internal scheduler in `server.js` ticks jobs every minute unless `ENABLE_INTERNAL_SCHEDULER=false`.
 - [ ] Set `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_USERNAME`, and a strong `SUPER_ADMIN_PASSWORD` (required in production); rotate the password via env and restart to revoke existing admin sessions.
 - [ ] Enable dependency scanning (`npm audit`, Dependabot) — wired in CI.
-- [ ] Configure encrypted backups and test restores (`docs/deployment.md`).
+- [x] Configure encrypted backups and tested restores (`npm run db:backup --verify` with optional `BACKUP_ENCRYPTION_KEY`; see `docs/database-backup-recovery.md`).

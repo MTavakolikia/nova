@@ -26,7 +26,7 @@ Stated honestly, as required by the project's own engineering rules. Everything 
 
 11. **E2EE-adjacent features.** Because E2EE is not implemented, "AI processing of encrypted conversations" consent flows and encrypted search do not exist. AI processing of message content is server-side and covered by the plain tool-authorization model.
 
-12. **Search on SQLite.** Message search uses `LIKE` (case-insensitive for ASCII). Persian text search works but without stemming/normalization; PostgreSQL `tsvector` is the documented production path.
+12. **Search relevance on PostgreSQL.** Message search uses parameterized case-insensitive substring matching (`ILIKE` backed by `pg_trgm` GIN indexes) over the caller's conversation scope. Persian text search works without stemming, ranking, or normalization; a `tsvector`/full-text search layer is a future enhancement, not implemented.
 
 13. **Message list virtualization.** Cursor pagination bounds memory, but the DOM renders the loaded window (50 messages per page) without a virtualization library — fine for the target scale, a future optimization at scale. Folders (max 20), pinned/archived chats, multi-select bulk delete/forward, upload progress/cancel/retry, image lightbox zoom/download, and contextual AI previews with explicit insertion are implemented (`docs/implementation-status.md`).
 

@@ -53,7 +53,7 @@ trade-offs are recorded in [`architecture-decisions.md`](./architecture-decision
    optional scanner boundary.
 5. **Prisma 7 migration evaluation.** Move off Prisma 6 CLI transitive
    advisories (`deepmerge-ts`, `effect`) with a tested schema/migration plan.
-   Confirm Docker runtime (`prisma migrate deploy`) and SQLite → PostgreSQL
+   Confirm Docker runtime (`prisma migrate deploy`) and PostgreSQL 17+
    compatibility while upgrading.
 
 ## Later — scale and platform maturity
@@ -63,9 +63,7 @@ trade-offs are recorded in [`architecture-decisions.md`](./architecture-decision
    then document multi-replica deployment and job workers.
 2. **Web Push delivery.** The `PushSubscription` schema and opt-in UI hooks
    exist; service-worker + VAPID delivery is not implemented yet.
-3. **PostgreSQL production track.** Execute the documented schema migration
-   (JSON columns, true sequence/identity for ordering, `tsvector` search) and
-   add migration rehearsal tests.
+3. **PostgreSQL scale follow-ups.** PostgreSQL 17+ is the shipped database with a verified schema, indexes, migration and backup/restore tooling. Remaining production-scale evaluations: sequence/identity-based message write concurrency if advisory-lock serialization becomes a bottleneck, PgBouncer/pooler compatibility, and PostgreSQL `tsvector` full-text search with stemming/ranking.
 4. **Account portability and enterprise controls.** OAuth providers, SCIM-like
    provisioning, richer retention/purge policies for soft-deleted data, and
    signed audit export.

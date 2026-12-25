@@ -27,25 +27,36 @@ routes and the `ws` hub (`/ws`) on one port. Browser clients derive
 
 ---
 
-## ADR-002 — Prisma with SQLite first, PostgreSQL migration path documented
+## ADR-002 — Prisma on PostgreSQL 17+ only (supersedes SQLite-first decision)
 
-**Status:** Accepted.
+**Status:** Accepted (2026-12-25). Supersedes the earlier SQLite-first ADR.
 
-**Context.** Local development, CI, and single-node self-hosting need zero
-external infrastructure, while production deployments may later move to
-PostgreSQL.
+**Context.** The original single-node prototype shipped SQLite (`file:` URLs).
+Production concurrency, multiple application instances, native JSONB,
+query-driven indexes, transactional guarantees, and standard backup/recovery
+require a real client/server database.
 
-**Decision.** Use Prisma with SQLite for the shipped schema, keep JSON-like
-columns behind zod-validated helpers, and validate migrations in CI
-(`prisma validate`, fresh `migrate deploy`, and `migrate diff --exit-code`).
-Maintain `prisma/migrations/migration_lock.toml` for deterministic tooling.
-PostgreSQL conversion steps stay documented in `deployment.md`.
+**Decision.** Use Prisma ORM against **PostgreSQL 17+ as the only supported
+database**. JSON model fields are native `jsonb` (`Prisma Json`). SQLite/file
+URLs are rejected during runtime validation with no silent fallback. Migrations
+are committed under `prisma/migrations/` with `migration_lock.toml` pinned to
+`postgresql`; development uses `prisma migrate dev`, production uses
+`prisma migrate deploy`, and `db push` is not exposed. The original SQLite data
+was migrated once with an integrity-verified script, checked table-by-table,
+and the source file was removed after a restore-verified PostgreSQL backup.
 
 **Consequences.**
-- Tests and local runs are fast and isolated; no database service required.
-- Message ordering uses a transaction-allocated global `seq`, not a SQLite
-  autoincrement assumption.
-- Full-text search is `LIKE`-based until the documented PostgreSQL migration.
+- Tests, E2E, and CI run against isolated PostgreSQL databases (`nova_test`,
+  `nova_e2e`, `nova_shadow`), never against development data.
+- Message ordering uses a transaction-allocated global `seq` serialized by a
+  PostgreSQL transaction-scoped advisory lock; the unique constraint remains a
+  safety net. Throughput is bounded by that serialization (measured in
+  `docs/postgresql-migration.md`).
+- Search is parameterized case-insensitive substring matching backed by
+  `pg_trgm` GIN indexes; dedicated full-text ranking/stemming remains a future
+  enhancement.
+- Backups use `pg_dump`/`pg_restore` with SHA-256 manifests and optional
+  AES-256-GCM encryption.
 
 ---
 
