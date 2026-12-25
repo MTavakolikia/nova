@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parsePostgresUrl } from "../../server/runtime-config.mjs";
 
 /**
  * Environment validation. The server fails fast on invalid or insecure
@@ -10,7 +11,12 @@ const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
     APP_URL: z.string().url().default("http://localhost:3000"),
-    DATABASE_URL: z.string().min(1),
+    DATABASE_URL: z.string().min(1, "DATABASE_URL is required (PostgreSQL connection URL)"),
+    /** Optional direct (non-pooled) PostgreSQL URL used by migrations. */
+    DIRECT_URL: z.string().optional().or(z.literal("")),
+    DB_CONNECTION_LIMIT: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(100).optional()),
+    DB_POOL_TIMEOUT_SECONDS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(120).optional()),
+    DB_CONNECT_TIMEOUT_SECONDS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(60).optional()),
     SERVER_ENCRYPTION_KEY: z.string().min(32, "SERVER_ENCRYPTION_KEY must be at least 32 chars (openssl rand -hex 32)"),
 
     // Super admin bootstrap (server.js provisions this account on startup)
@@ -64,6 +70,29 @@ const envSchema = z
     VAPID_PRIVATE_KEY: z.string().optional().or(z.literal("")),
   })
   .superRefine((env, ctx) => {
+    // Database URLs must always be PostgreSQL URLs; SQLite/file URLs are
+    // rejected explicitly (never silently fall back).
+    try {
+      parsePostgresUrl(env.DATABASE_URL, "DATABASE_URL");
+    } catch (err) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["DATABASE_URL"],
+        message: err instanceof Error ? err.message : "Invalid PostgreSQL DATABASE_URL",
+      });
+    }
+    if (env.DIRECT_URL) {
+      try {
+        parsePostgresUrl(env.DIRECT_URL, "DIRECT_URL");
+      } catch (err) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["DIRECT_URL"],
+          message: err instanceof Error ? err.message : "Invalid PostgreSQL DIRECT_URL",
+        });
+      }
+    }
+
     if (env.NODE_ENV !== "production") return;
 
     const weakKey =

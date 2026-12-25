@@ -1,7 +1,22 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
+import { getRuntimeDatabaseUrl } from "../runtime-config.mjs";
 
-export const prisma = new PrismaClient();
+const globalForPrisma = globalThis;
+
+/**
+ * Share the single PrismaClient across the custom Node server (WebSocket hub,
+ * super-admin bootstrap) and Next.js route handlers in the same process.
+ */
+if (!globalForPrisma.__novaPrismaClient) {
+  globalForPrisma.__novaPrismaClient = new PrismaClient({
+    datasourceUrl: getRuntimeDatabaseUrl(process.env.DATABASE_URL),
+    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
+    errorFormat: "minimal",
+  });
+}
+
+export const prisma = globalForPrisma.__novaPrismaClient;
 
 export function sha256(value) {
   return createHash("sha256").update(value).digest("hex");

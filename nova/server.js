@@ -15,10 +15,33 @@ import next from "next";
 import { WebSocketServer } from "ws";
 import { attachHub } from "./server/ws/hub.mjs";
 import { log } from "./server/ws/log.mjs";
+import { prisma } from "./server/ws/auth.mjs";
+import { describeDatabaseTarget, validateRuntimeEnvironment } from "./server/runtime-config.mjs";
 
 const port = Number(process.env.PORT || process.env.WS_PORT || 3000);
 const hostname = "0.0.0.0";
 const isDev = process.env.NODE_ENV !== "production";
+
+// Fail fast on invalid configuration (including non-PostgreSQL URLs) before
+// Next.js starts or any request is served. Never log connection strings.
+try {
+  validateRuntimeEnvironment();
+} catch (err) {
+  log.error({ msg: "invalid_environment", err: String(err?.message ?? err) });
+  process.exit(1);
+}
+
+try {
+  await prisma.$queryRaw`SELECT 1`;
+  log.info({ msg: "database_connected", target: describeDatabaseTarget() });
+} catch (err) {
+  log.error({
+    msg: "database_unavailable",
+    target: describeDatabaseTarget(),
+    err: String(err?.message ?? err),
+  });
+  process.exit(1);
+}
 
 // Guard against the dev/prod mismatch: a production server start requires a
 // production build; a dev server manages its own .next artifacts.
@@ -71,9 +94,7 @@ async function ensureSuperAdmin() {
     throw new Error("SUPER_ADMIN_PASSWORD must be a strong 12-128 character secret");
   }
 
-  const { PrismaClient } = await import("@prisma/client");
   const { hash, verify } = await import("@node-rs/argon2");
-  const prisma = new PrismaClient();
   const argonOpts = { memoryCost: 19456, timeCost: 2, parallelism: 1 };
   try {
     const existing = await prisma.user.findFirst({
@@ -138,7 +159,7 @@ async function ensureSuperAdmin() {
           role: "SUPER_ADMIN",
           emailVerified: new Date(),
           passwordHash,
-          prefsJson: JSON.stringify({ locale: "en", theme: "system" }),
+          prefsJson: { locale: "en", theme: "system" },
         },
         select: { id: true },
       });
@@ -165,17 +186,13 @@ async function ensureSuperAdmin() {
       create: { userId: adminUserId },
     });
     log.info({ msg: "super_admin_ready", email, username });
-  } finally {
-    await prisma.$disconnect();
+  } catch (err) {
+    log.error({ msg: "super_admin_bootstrap_failed", err: String(err?.message ?? err) });
+    process.exit(1);
   }
 }
 
-try {
-  await ensureSuperAdmin();
-} catch (err) {
-  log.error({ msg: "super_admin_bootstrap_failed", err: String(err?.message ?? err) });
-  process.exit(1);
-}
+await ensureSuperAdmin();
 
 const server = createServer((req, res) => {
   // Reject obviously oversized request bodies early (API routes also enforce
@@ -289,6 +306,11 @@ async function shutdown(signal) {
   } catch { /* ignore */ }
   // Give WebSocket close frames a brief moment to flush before process exit.
   await new Promise((resolve) => setTimeout(resolve, 100));
+  try {
+    await prisma.$disconnect();
+  } catch {
+    /* best-effort pool shutdown */
+  }
   if (shutdownTimer) clearTimeout(shutdownTimer);
   log.info({ msg: "shutdown_complete", socketsClosed });
   process.exit(0);
