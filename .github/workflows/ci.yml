@@ -15,8 +15,25 @@ jobs:
     defaults:
       run:
         working-directory: nova
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: nova
+          POSTGRES_PASSWORD: nova_ci_password
+          POSTGRES_DB: nova
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nova -d nova"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     env:
-      DATABASE_URL: file:./ci.db
+      DATABASE_URL: postgresql://nova:nova_ci_password@127.0.0.1:5432/nova
+      DIRECT_URL: postgresql://nova:nova_ci_password@127.0.0.1:5432/nova
+      TEST_DATABASE_URL: postgresql://nova:nova_ci_password@127.0.0.1:5432/nova_test
+      SHADOW_DATABASE_URL: postgresql://nova:nova_ci_password@127.0.0.1:5432/nova_shadow
       APP_URL: http://localhost:3000
       SERVER_ENCRYPTION_KEY: 4f8a2c9d1b7e6035af92c4d8e17b3065d9a1c3e7b5f208464e6a1c9b3d7f2058
     steps:
@@ -31,17 +48,23 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Create isolated test and shadow PostgreSQL databases
+        run: |
+          PGPASSWORD=nova_ci_password psql -h 127.0.0.1 -U nova -d postgres -c "CREATE DATABASE nova_test OWNER nova;"
+          PGPASSWORD=nova_ci_password psql -h 127.0.0.1 -U nova -d postgres -c "CREATE DATABASE nova_shadow OWNER nova;"
+
       - name: Generate Prisma client
         run: npx prisma generate
 
       - name: Validate Prisma schema and migrations
         run: |
           npx prisma validate
-          npx prisma migrate deploy
+          npm run db:deploy
+          npm run db:verify
           npx prisma migrate diff \
             --from-migrations prisma/migrations \
             --to-schema-datamodel prisma/schema.prisma \
-            --shadow-database-url "file:./ci-shadow.db" \
+            --shadow-database-url "$SHADOW_DATABASE_URL" \
             --exit-code
 
       - name: Typecheck (strict)
@@ -50,7 +73,7 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      - name: Tests (unit + integration + security)
+      - name: Tests (unit + integration + security, isolated PostgreSQL DB)
         run: npm test
 
       - name: Production build
@@ -62,8 +85,27 @@ jobs:
     defaults:
       run:
         working-directory: nova
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: nova
+          POSTGRES_PASSWORD: nova_ci_password
+          POSTGRES_DB: nova
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nova -d nova"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     env:
       PLAYWRIGHT_CHANNEL: chromium
+      DATABASE_URL: postgresql://nova:nova_ci_password@127.0.0.1:5432/nova
+      DIRECT_URL: postgresql://nova:nova_ci_password@127.0.0.1:5432/nova
+      E2E_DATABASE_URL: postgresql://nova:nova_ci_password@127.0.0.1:5432/nova_e2e
+      APP_URL: http://localhost:3105
+      SERVER_ENCRYPTION_KEY: 4f8a2c9d1b7e6035af92c4d8e17b3065d9a1c3e7b5f208464e6a1c9b3d7f2058
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -73,13 +115,16 @@ jobs:
           cache-dependency-path: nova/package-lock.json
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
+      - name: Create isolated E2E PostgreSQL database
+        run: |
+          PGPASSWORD=nova_ci_password psql -h 127.0.0.1 -U nova -d postgres -c "CREATE DATABASE nova_e2e OWNER nova;"
       - name: Generate Prisma client
         run: npx prisma generate
       - name: Production build
         run: npm run build
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
-      - name: End-to-end tests
+      - name: End-to-end tests (isolated PostgreSQL database)
         run: npm run test:e2e
 
   lighthouse:
@@ -88,10 +133,25 @@ jobs:
     defaults:
       run:
         working-directory: nova
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: nova
+          POSTGRES_PASSWORD: nova_ci_password
+          POSTGRES_DB: nova
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nova -d nova"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     env:
       APP_URL: http://localhost:3100
       NEXT_PUBLIC_APP_URL: http://localhost:3100
-      DATABASE_URL: file:./ci-lighthouse.db
+      DATABASE_URL: postgresql://nova:nova_ci_password@127.0.0.1:5432/nova
+      DIRECT_URL: postgresql://nova:nova_ci_password@127.0.0.1:5432/nova
       SERVER_ENCRYPTION_KEY: 4f8a2c9d1b7e6035af92c4d8e17b3065d9a1c3e7b5f208464e6a1c9b3d7f2058
       CRON_SECRET: ci-runner-cron-secret-0123456789
       SUPER_ADMIN_EMAIL: ci-admin@nova.test
@@ -108,10 +168,10 @@ jobs:
           cache-dependency-path: nova/package-lock.json
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
-      - name: Prepare database and build
+      - name: Prepare PostgreSQL database and build
         run: |
           npx prisma generate
-          npx prisma db push --skip-generate
+          npm run db:deploy
           npm run build
       - name: Lighthouse CI (landing page budgets)
         run: npx --yes @lhci/cli@0.18.0 autorun
