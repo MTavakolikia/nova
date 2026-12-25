@@ -4,24 +4,41 @@ import { withApi } from "@/server/security/api";
 import { prisma } from "@/server/db";
 import { publicModelCatalog } from "@/server/ai/registry";
 
+interface AIHistoryRow {
+  id: string;
+  title: string;
+  modelId: string | null;
+  updatedAt: Date;
+  lastMessage: string | null;
+}
+
 /** GET /api/ai/conversations — the user's AI conversations. */
 export const GET = withApi(
   async ({ auth }) => {
-    const conversations = await prisma.aIConversation.findMany({
-      where: { userId: auth!.userId, deletedAt: null },
-      orderBy: { updatedAt: "desc" },
-      select: {
-        id: true, title: true, modelId: true, createdAt: true, updatedAt: true,
-        messages: { select: { content: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: 1 },
-      },
-    });
+    // Fetch each conversation's latest message with a LATERAL join backed by
+    // AIMessage(conversationId, createdAt). The previous nested Prisma `take: 1`
+    // loaded every AI message for the user's conversations to pick the newest.
+    const conversations = await prisma.$queryRaw<AIHistoryRow[]>`
+      SELECT c."id", c."title", c."modelId", c."updatedAt",
+             lm."content" AS "lastMessage"
+      FROM "AIConversation" c
+      LEFT JOIN LATERAL (
+        SELECT m."content"
+        FROM "AIMessage" m
+        WHERE m."conversationId" = c."id"
+        ORDER BY m."createdAt" DESC
+        LIMIT 1
+      ) lm ON true
+      WHERE c."userId" = ${auth!.userId} AND c."deletedAt" IS NULL
+      ORDER BY c."updatedAt" DESC
+    `;
     return NextResponse.json({
       conversations: conversations.map((c) => ({
         id: c.id,
         title: c.title,
         modelId: c.modelId,
         updatedAt: c.updatedAt,
-        lastMessage: c.messages[0]?.content?.slice(0, 120) ?? null,
+        lastMessage: c.lastMessage?.slice(0, 120) ?? null,
       })),
     });
   },

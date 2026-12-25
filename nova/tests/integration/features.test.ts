@@ -13,6 +13,7 @@ import * as uploadRoute from "@/app/api/files/upload/route";
 import * as healthRoute from "@/app/api/health/route";
 import * as liveRoute from "@/app/api/health/live/route";
 import * as readyRoute from "@/app/api/health/ready/route";
+import * as aiConversationsRoute from "@/app/api/ai/conversations/route";
 import { deleteObject } from "@/server/storage";
 
 let alice: { id: string; token: string };
@@ -261,6 +262,90 @@ describe("health and readiness endpoints", () => {
     expect(body.status).toBe("ok");
     expect(body.checks.database).toBe("ok");
     expect(typeof body.uptimeSec).toBe("number");
+  });
+});
+
+describe("AI conversation history listing", () => {
+  it("returns newest conversations first with each conversation's latest message", async () => {
+    const longContent = "long-latest-" + "x".repeat(140);
+    const older = await prisma.aIConversation.create({
+      data: {
+        userId: alice.id,
+        title: "Older AI thread",
+        updatedAt: new Date("2026-01-01T10:00:00.000Z"),
+      },
+    });
+    await prisma.aIMessage.createMany({
+      data: [
+        {
+          conversationId: older.id,
+          role: "assistant",
+          content: "previously latest",
+          createdAt: new Date("2026-01-01T10:01:00.000Z"),
+        },
+        {
+          conversationId: older.id,
+          role: "assistant",
+          content: longContent,
+          createdAt: new Date("2026-01-03T10:01:00.000Z"),
+        },
+      ],
+    });
+    const empty = await prisma.aIConversation.create({
+      data: {
+        userId: alice.id,
+        title: "Empty AI thread",
+        updatedAt: new Date("2026-01-02T10:00:00.000Z"),
+      },
+    });
+    const newest = await prisma.aIConversation.create({
+      data: {
+        userId: alice.id,
+        title: "Newest AI thread",
+        updatedAt: new Date("2026-01-04T10:00:00.000Z"),
+      },
+    });
+    await prisma.aIMessage.create({
+      data: {
+        conversationId: newest.id,
+        role: "assistant",
+        content: "newest message",
+        createdAt: new Date("2026-01-04T10:05:00.000Z"),
+      },
+    });
+    await prisma.aIConversation.create({
+      data: {
+        userId: alice.id,
+        title: "Deleted AI thread",
+        updatedAt: new Date("2026-01-06T10:00:00.000Z"),
+        deletedAt: new Date("2026-01-06T11:00:00.000Z"),
+      },
+    });
+    await prisma.aIConversation.create({
+      data: {
+        userId: eve.id,
+        title: "Someone else's AI thread",
+        updatedAt: new Date("2026-01-05T10:00:00.000Z"),
+      },
+    });
+
+    const res = await aiConversationsRoute.GET(
+      jsonRequest("/api/ai/conversations", { token: alice.token }),
+      {} as never
+    );
+    expect(res.status).toBe(200);
+    const { conversations } = (await res.json()) as {
+      conversations: Array<{ id: string; title: string; lastMessage: string | null }>;
+    };
+    expect(conversations.map((c) => c.id)).toEqual([newest.id, empty.id, older.id]);
+    expect(conversations.map((c) => c.title)).toEqual([
+      "Newest AI thread",
+      "Empty AI thread",
+      "Older AI thread",
+    ]);
+    expect(conversations[0]?.lastMessage).toBe("newest message");
+    expect(conversations[1]?.lastMessage).toBeNull();
+    expect(conversations[2]?.lastMessage).toBe(longContent.slice(0, 120));
   });
 });
 
