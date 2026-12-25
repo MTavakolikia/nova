@@ -13,10 +13,16 @@
     "test": "node scripts/run.mjs npx vitest run",
     "test:watch": "node scripts/run.mjs npx vitest",
     "test:e2e": "node scripts/run.mjs npx playwright test",
-    "db:migrate": "node scripts/run.mjs npx prisma migrate dev",
-    "db:deploy": "node scripts/run.mjs npx prisma migrate deploy",
-    "db:push": "node scripts/run.mjs npx prisma db push",
-    "db:seed": "node scripts/run.mjs node scripts/seed.mjs"
+    "db:up": "node scripts/run.mjs node scripts/db.mjs up",
+    "db:down": "node scripts/run.mjs node scripts/db.mjs down",
+    "db:check": "node scripts/run.mjs node scripts/db.mjs check",
+    "db:migrate": "node scripts/run.mjs node scripts/db.mjs migrate",
+    "db:deploy": "node scripts/run.mjs node scripts/db.mjs deploy",
+    "db:inspect": "node scripts/run.mjs node scripts/db.mjs inspect",
+    "db:seed": "node scripts/run.mjs node scripts/seed.mjs",
+    "db:verify": "node scripts/run.mjs node scripts/db.mjs verify",
+    "db:backup": "node scripts/run.mjs node scripts/db.mjs backup",
+    "db:restore": "node scripts/run.mjs node scripts/db.mjs restore"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",
