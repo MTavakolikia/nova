@@ -8,7 +8,9 @@ WORKDIR /app
 COPY package.json package-lock.json* ./
 RUN npm ci --no-audit --no-fund
 
-# Prisma + application source
+# PostgreSQL is the only supported runtime database; database client tools
+# are not bundled in the app image. Run backup/restore from a host with
+# PostgreSQL 17+ client tools (or `docker compose exec postgres ...`).
 COPY prisma ./prisma
 COPY . .
 RUN npx prisma generate && npm run build

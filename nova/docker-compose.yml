@@ -1,23 +1,56 @@
 name: nova
 
-# Single-node stack matching the shipped SQLite schema:
-#   app  - Next.js + WebSocket hub (non-root), runs `prisma migrate deploy` on start
-#   nginx - same-origin reverse proxy and TLS termination point
+# PostgreSQL-backed stack:
+#   postgres - official PostgreSQL 17 image with a named volume, healthcheck and
+#              no publicly reachable port (the host binding is loopback-only so
+#              local `npx prisma migrate dev` / `npm run dev` can connect).
+#   app      - Next.js + WebSocket hub (non-root), runs `prisma migrate deploy`
+#              on start and waits for postgres to become healthy.
+#   nginx    - same-origin reverse proxy and TLS termination point.
 #
-# Database and uploads persist in the `nova-data` volume (/app/data). The
-# in-process scheduler runs /api/jobs/tick every minute when CRON_SECRET is set.
-# For multi-instance / PostgreSQL deployment see docs/deployment.md.
+# Local workflow:
+#   docker compose up -d postgres
+#   npx prisma migrate dev
+#   npm run dev
+#
+# Full stack: docker compose up -d --build
+# Uploads live in the `nova-data` volume; PostgreSQL data lives in `postgres-data`.
 
 services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nova}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-nova}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    # Loopback-only host binding: not reachable from other machines/public
+    # interfaces. Remove the `ports` block entirely if only containers need DB
+    # access (the app talks to `postgres:5432` over the internal network).
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    networks:
+      - nova-net
+    security_opt:
+      - no-new-privileges:true
+
   app:
     build: .
     restart: unless-stopped
     env_file: .env
     environment:
       NODE_ENV: production
-      # SQLite lives on the persistent volume; override only with a deliberate
-      # PostgreSQL migration (see docs/deployment.md section 6).
-      DATABASE_URL: file:/app/data/nova.db
+      # Container-internal PostgreSQL URL; overrides the host URL from .env.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-nova}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-nova}?schema=public
+      DIRECT_URL: postgresql://${POSTGRES_USER:-nova}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-nova}?schema=public
       STORAGE_LOCAL_DIR: /app/data/uploads
       # nginx terminates the connection and overwrites X-Forwarded-For.
       TRUST_PROXY: "true"
@@ -25,8 +58,13 @@ services:
     command: ["sh", "-c", "npx prisma migrate deploy && node server.js"]
     volumes:
       - nova-data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
     expose:
       - "3000"
+    networks:
+      - nova-net
 
   nginx:
     image: nginx:1.27-alpine
@@ -40,6 +78,13 @@ services:
     depends_on:
       app:
         condition: service_healthy
+    networks:
+      - nova-net
 
 volumes:
+  postgres-data:
   nova-data:
+
+networks:
+  nova-net:
+    driver: bridge

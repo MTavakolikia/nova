@@ -8,8 +8,8 @@ tsconfig.tsbuildinfo
 .env.*
 !.env.example
 data
-*.db
-*.sqlite
+backups
+.e2e-tmp
 
 # Local tooling / VCS noise
 .git
