@@ -28,9 +28,9 @@ export const GET = withApi(
       ...(q.q
         ? {
             OR: [
-              { email: { contains: q.q.toLowerCase() } },
-              { username: { contains: q.q.toLowerCase() } },
-              { displayName: { contains: q.q } },
+              { email: { contains: q.q, mode: "insensitive" } },
+              { username: { contains: q.q, mode: "insensitive" } },
+              { displayName: { contains: q.q, mode: "insensitive" } },
             ],
           }
         : {}),

@@ -5,6 +5,7 @@ import { prisma } from "@/server/db";
 import { revokeAllSessions } from "@/server/auth/session";
 import { audit } from "@/server/audit";
 import { getHub } from "@/server/realtime";
+import { jsonInput, parseJsonObject } from "@/server/json";
 
 const privacySchema = z.object({
   lastSeen: z.enum(["everyone", "contacts", "nobody"]).optional(),
@@ -55,9 +56,9 @@ export const PATCH = withApi(
     await prisma.user.update({
       where: { id: auth!.userId },
       data: {
-        privacyJson: JSON.stringify(privacy),
-        notifJson: JSON.stringify(notifications),
-        prefsJson: JSON.stringify(preferences),
+        privacyJson: jsonInput(privacy),
+        notifJson: jsonInput(notifications),
+        prefsJson: jsonInput(preferences),
       },
     });
     await audit(auth!.userId, "SETTINGS_UPDATED", { ip, meta: { sections: Object.keys(input) } });
@@ -137,10 +138,6 @@ export const DELETE = withApi(
   { auth: true, body: deleteSchema }
 );
 
-function mergeJson(existing: string, patch: Record<string, unknown> | undefined): Record<string, unknown> {
-  let base: Record<string, unknown> = {};
-  try {
-    base = JSON.parse(existing || "{}");
-  } catch { /* keep {} */ }
-  return { ...base, ...(patch ?? {}) };
+function mergeJson(existing: unknown, patch: Record<string, unknown> | undefined): Record<string, unknown> {
+  return { ...parseJsonObject(existing), ...(patch ?? {}) };
 }

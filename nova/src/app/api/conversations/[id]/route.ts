@@ -7,6 +7,7 @@ import { requireMembership, canEditConversation } from "@/server/policies/conver
 import { updateConversationSchema, parseSettings, leaveConversation } from "@/server/services/conversations";
 import { getHub } from "@/server/realtime";
 import { visibleAvatarMap } from "@/server/security/privacy";
+import { jsonInput } from "@/server/json";
 
 
 /** GET /api/conversations/:id — conversation detail + members. */
@@ -90,7 +91,7 @@ export const PATCH = withApi(
         ...(input.description !== undefined ? { description: input.description } : {}),
         ...(input.avatarFileId ? { avatarFileId: input.avatarFileId } : {}),
         ...(input.slowModeSeconds !== undefined
-          ? { settingsJson: JSON.stringify({ ...settings, slowModeSeconds: input.slowModeSeconds }) }
+          ? { settingsJson: jsonInput({ ...settings, slowModeSeconds: input.slowModeSeconds }) }
           : {}),
       },
     });

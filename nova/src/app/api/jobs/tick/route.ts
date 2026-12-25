@@ -3,6 +3,15 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { publishScheduledMessages } from "@/server/services/messages";
 import { prisma } from "@/server/db";
 import { getHub } from "@/server/realtime";
+import { jsonInput, parseJsonObject } from "@/server/json";
+
+interface PendingReminder {
+  id: string;
+  userId: string;
+  title: string;
+  body: string;
+  dataJson: unknown;
+}
 
 /**
  * POST /api/jobs/tick — background job runner.
@@ -50,16 +59,21 @@ export async function POST(req: NextRequest) {
   //    pending; once published we remove reminderAt and set published=true so
   //    the notification feed (which excludes pending reminder rows) includes it.
   try {
-    const due = await prisma.notification.findMany({
-      where: { dataJson: { contains: '"reminderAt"' }, readAt: null },
-      take: 100,
-    });
+    // JSONB containment/existence filter (`?` operator) uses the GIN index on
+    // Notification.dataJson instead of text-scanning a stringified blob.
+    const due = await prisma.$queryRaw<PendingReminder[]>`
+      SELECT "id", "userId", "title", "body", "dataJson"
+      FROM "Notification"
+      WHERE "dataJson" ? 'reminderAt' AND "readAt" IS NULL
+      ORDER BY "createdAt" ASC
+      LIMIT 100
+    `;
     let delivered = 0;
     const hub = getHub();
     const now = new Date();
     for (const n of due) {
-      const data = safeParse(n.dataJson) as { reminderAt?: string; published?: boolean } | null;
-      if (!data?.reminderAt) continue;
+      const data = parseJsonObject(n.dataJson) as { reminderAt?: string; published?: boolean };
+      if (!data.reminderAt) continue;
       if (data.published) continue;
       const dueAt = new Date(data.reminderAt);
       if (Number.isNaN(dueAt.getTime()) || dueAt > now) continue;
@@ -68,7 +82,7 @@ export async function POST(req: NextRequest) {
         where: { id: n.id, readAt: null },
         data: {
           createdAt: now,
-          dataJson: JSON.stringify({ ...rest, published: true }),
+          dataJson: jsonInput({ ...rest, published: true }),
         },
       });
       if (updated.count > 0) {
@@ -121,12 +135,4 @@ export async function POST(req: NextRequest) {
   }
 
   return NextResponse.json({ ok: true, results });
-}
-
-function safeParse(json: string): unknown {
-  try {
-    return JSON.parse(json);
-  } catch {
-    return null;
-  }
 }

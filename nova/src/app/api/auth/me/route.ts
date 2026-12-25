@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { withApi } from "@/server/security/api";
 import { prisma } from "@/server/db";
+import { parseJsonObject } from "@/server/json";
 
 /** Current user profile. */
 export const GET = withApi(
@@ -21,9 +22,9 @@ export const GET = withApi(
         ...user,
         emailVerified: user.emailVerified !== null,
         twoFactorEnabled: user.twoFactor?.enabled ?? false,
-        privacy: safeJson(user.privacyJson),
-        notifications: safeJson(user.notifJson),
-        preferences: safeJson(user.prefsJson),
+        privacy: parseJsonObject(user.privacyJson),
+        notifications: parseJsonObject(user.notifJson),
+        preferences: parseJsonObject(user.prefsJson),
         privacyJson: undefined,
         notifJson: undefined,
         prefsJson: undefined,
@@ -91,11 +92,3 @@ export const PATCH = withApi(
   },
   { auth: true, body: patchSchema }
 );
-
-function safeJson(json: string): unknown {
-  try {
-    return JSON.parse(json || "{}");
-  } catch {
-    return {};
-  }
-}

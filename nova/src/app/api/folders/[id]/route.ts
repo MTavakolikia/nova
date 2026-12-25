@@ -43,8 +43,8 @@ export const DELETE = withApi(
     if (!existing) {
       return NextResponse.json({ error: { code: "not_found", message: "Folder not found" } }, { status: 404 });
     }
-    // Clear references first: SQLite foreign keys are enabled, but explicit
-    // cleanup also works for deployments where FK cascades are disabled.
+    // Clear references first so folder deletion never depends on optional
+    // FK cascade settings.
     await prisma.conversationMember.updateMany({
       where: { folderId: id, userId: auth!.userId },
       data: { folderId: null },

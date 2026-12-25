@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { withApi } from "@/server/security/api";
 import { prisma } from "@/server/db";
+import { jsonInput } from "@/server/json";
 import { generateTotpSecret, totpUri, verifyTotp, generateRecoveryCodes, hashRecoveryCode } from "@/server/auth/totp";
 import { encryptField } from "@/server/security/crypto";
 import { audit } from "@/server/audit";
@@ -74,7 +75,7 @@ export const PUT = withApi(
     const { plain, hashed } = generateRecoveryCodes();
     await prisma.twoFactorSecret.update({
       where: { userId: auth!.userId },
-      data: { enabled: true, recoveryJson: JSON.stringify(hashed) },
+      data: { enabled: true, recoveryJson: jsonInput(hashed) },
     });
     await audit(auth!.userId, "2FA_ENABLED", { ip });
     return NextResponse.json({ enabled: true, recoveryCodes: plain });

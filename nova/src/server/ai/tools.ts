@@ -1,8 +1,10 @@
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/server/db";
 import { ApiError } from "@/server/security/api";
 import { audit } from "@/server/audit";
 import { requireMembership } from "@/server/policies/conversations";
+import { jsonInput, parseJsonObject } from "@/server/json";
 
 /**
  * AI tool-calling subsystem.
@@ -92,7 +94,7 @@ export const searchMessagesTool: ToolDefinition = {
       where: {
         conversationId: { in: ids },
         deletedAt: null,
-        content: { contains: args.query.trim().slice(0, 200) },
+        content: { contains: args.query.trim().slice(0, 200), mode: "insensitive" },
         OR: [
           { scheduledFor: null },
           { publishedAt: { not: null } },
@@ -280,7 +282,7 @@ export const createReminderTool: ToolDefinition = {
         type: "SYSTEM",
         title: "Reminder",
         body: args.text.slice(0, 300),
-        dataJson: JSON.stringify({ reminderAt: when.toISOString(), published: false }),
+        dataJson: jsonInput({ reminderAt: when.toISOString(), published: false }),
       },
     });
     await audit(ctx.userId, "AI_REMINDER_CREATED", { meta: { when: when.toISOString() } });
@@ -309,7 +311,7 @@ export const searchFilesTool: ToolDefinition = {
       where: {
         ownerId: ctx.userId,
         deletedAt: null,
-        name: { contains: args.query.trim().slice(0, 200) },
+        name: { contains: args.query.trim().slice(0, 200), mode: "insensitive" },
       },
       select: { name: true, mimeType: true, size: true, createdAt: true },
       take: 15,
@@ -387,7 +389,9 @@ async function recordExecution(
       userId,
       conversationId: conversationId ?? null,
       toolName: toolName.slice(0, 64),
-      argsJson: args.slice(0, 2000),
+      // argsJson is JSONB: persist parsed JSON when possible, otherwise a
+      // bounded raw wrapper so malformed tool input never corrupts the column.
+      argsJson: parseToolArgs(args),
       status,
       ...(error ? { error: error.slice(0, 500) } : {}),
     },
@@ -406,11 +410,24 @@ async function finalizeExecution(
     where: { id },
     data: {
       status,
-      resultJson: result ? JSON.stringify({ result: result.slice(0, 8000) }) : null,
+      resultJson: result ? jsonInput({ result: result.slice(0, 8000) }) : Prisma.DbNull,
       durationMs,
       ...(error ? { error: error.slice(0, 500) } : {}),
     },
   }).catch(() => {});
+}
+
+function parseToolArgs(raw: string): Prisma.InputJsonValue {
+  const trimmed = raw.trim().slice(0, 2000) || "{}";
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed !== null && typeof parsed === "object") {
+      return jsonInput(parsed);
+    }
+    return jsonInput({ value: parsed });
+  } catch {
+    return { raw: trimmed };
+  }
 }
 
 function safeJson(s: string): unknown {

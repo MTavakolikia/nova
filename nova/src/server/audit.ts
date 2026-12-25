@@ -1,4 +1,5 @@
 import { prisma } from "@/server/db";
+import { jsonInput } from "@/server/json";
 
 /**
  * Structured audit logging. Security-relevant events are persisted for
@@ -25,7 +26,7 @@ export async function audit(
         targetId: data.targetId,
         ip: data.ip?.slice(0, 64) ?? "",
         userAgent: data.userAgent?.slice(0, 300) ?? "",
-        metaJson: JSON.stringify(data.meta ?? {}),
+        metaJson: jsonInput(data.meta ?? {}),
       },
     });
   } catch (err) {

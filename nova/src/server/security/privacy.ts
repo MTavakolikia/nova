@@ -1,15 +1,10 @@
 import { prisma } from "@/server/db";
 
-/** Parse a JSON privacy settings blob defensively. */
-export function parsePrivacy(json: string | null | undefined): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(json || "{}");
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
+import { parseJsonObject } from "@/server/json";
+
+/** Parse a JSON privacy settings object defensively. */
+export function parsePrivacy(value: unknown): Record<string, unknown> {
+  return parseJsonObject(value);
 }
 
 /**
@@ -22,7 +17,7 @@ export function parsePrivacy(json: string | null | undefined): Record<string, un
  */
 export async function visibleAvatarMap(
   viewerId: string,
-  users: Array<{ id: string; avatarFileId: string | null; privacyJson: string | null }>
+  users: Array<{ id: string; avatarFileId: string | null; privacyJson: unknown }>
 ): Promise<Map<string, string | null>> {
   const result = new Map<string, string | null>();
   const contactOnly: string[] = [];

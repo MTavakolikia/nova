@@ -1,11 +1,12 @@
 import { z } from "zod";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db";
 import { ApiError } from "@/server/security/api";
 import { getHub } from "@/server/realtime";
 import { canPost, messagePermissions, requireMembership, slowModeRemainingMs } from "@/server/policies/conversations";
 import { parseSettings } from "./conversations";
 import { visibleAvatarMap } from "@/server/security/privacy";
+import { jsonInput, parseJsonObject } from "@/server/json";
 
 // ---------------------------------------------------------------------------
 // Validation
@@ -70,7 +71,7 @@ export interface SerializedMessage {
 
 type DbMessage = {
   id: string; seq: number; conversationId: string; type: string; content: string;
-  replyToId: string | null; forwardFromId: string | null; payloadJson: string | null;
+  replyToId: string | null; forwardFromId: string | null; payloadJson: Prisma.JsonValue | null;
   createdAt: Date; editedAt: Date | null; deletedAt: Date | null; viewCount: number;
   pinnedAt?: Date | null;
   scheduledFor: Date | null;
@@ -96,7 +97,7 @@ export function serializeMessage(m: DbMessage, extra?: { state?: SerializedMessa
     content: m.deletedAt ? "" : m.content,
     replyToId: m.replyToId,
     forwardFromId: m.forwardFromId,
-    payload: m.payloadJson ? safeParse(m.payloadJson) : null,
+    payload: m.payloadJson ?? null,
     createdAt: m.createdAt.toISOString(),
     editedAt: m.editedAt?.toISOString() ?? null,
     deletedAt: m.deletedAt?.toISOString() ?? null,
@@ -113,10 +114,6 @@ export function serializeMessage(m: DbMessage, extra?: { state?: SerializedMessa
     viewCount: m.viewCount,
     scheduledFor: m.scheduledFor?.toISOString() ?? null,
   };
-}
-
-function safeParse(json: string): unknown {
-  try { return JSON.parse(json); } catch { return null; }
 }
 
 async function computeMessageState(messageId: string, senderId: string | null, viewerId: string): Promise<SerializedMessage["state"]> {
@@ -253,7 +250,7 @@ export async function sendMessage(
         seq,
         type: input.type,
         content: input.content,
-        payloadJson: input.payload ? JSON.stringify(input.payload) : null,
+        payloadJson: input.payload ? jsonInput(input.payload) : undefined,
         replyToId: input.replyToId,
         scheduledFor: input.scheduledFor ?? null,
         publishedAt: scheduled ? null : new Date(),
@@ -314,8 +311,9 @@ function isRetryableSeqError(err: unknown): boolean {
 
 /**
  * Allocate the next global message sequence and create the row in a single
- * transaction. SQLite serializes writers, but concurrent readers can still
- * compute the same max — retry on a unique-seq collision.
+ * transaction. PostgreSQL transaction-scoped advisory locks serialize global
+ * seq allocation across concurrent writers and instances; the lock releases on
+ * commit/rollback and the unique-seq constraint remains a second safety net.
  */
 async function allocateSeqAndCreate<T>(
   create: (tx: Prisma.TransactionClient, seq: number) => Promise<T>
@@ -324,6 +322,10 @@ async function allocateSeqAndCreate<T>(
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
       return await prisma.$transaction(async (tx) => {
+        // PostgreSQL transaction-scoped advisory lock serializes global seq
+        // allocation across concurrent writers/instances; the lock releases on
+        // commit/rollback. The unique constraint remains a second safety net.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(734213004, 101)`;
         const max = await tx.message.aggregate({ _max: { seq: true } });
         return create(tx, (max._max.seq ?? 0) + 1);
       });
@@ -350,15 +352,6 @@ function kindFromMime(mime: string): string {
   return "DOCUMENT";
 }
 
-function parseJsonObject(json: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(json || "{}");
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
 async function createNotifications(conversationId: string, messageId: string): Promise<void> {
   const msg = await prisma.message.findUnique({
     where: { id: messageId },
@@ -383,10 +376,13 @@ async function createNotifications(conversationId: string, messageId: string): P
     conversation.type === "PRIVATE"
       ? msg.sender?.displayName ?? "New message"
       : `${conversation.title ?? "Group"} · ${msg.sender?.displayName ?? "New message"}`;
-  const rows: Array<{ userId: string; type: string; title: string; body: string; dataJson: string }> = [];
+  const rows: Array<{
+    userId: string; type: string; title: string; body: string;
+    dataJson: { conversationId: string; messageId: string };
+  }> = [];
   for (const mem of members) {
     const memberPrefs = parseJsonObject(mem.notifJson);
-    const userPrefs = parseJsonObject(mem.user?.notifJson ?? "{}");
+    const userPrefs = parseJsonObject(mem.user?.notifJson);
     if (memberPrefs.messages === false || memberPrefs.inAppMessages === false) continue;
     if (userPrefs.inAppMessages === false) continue;
     // Private-conversation previews are always generic; elsewhere users can
@@ -398,7 +394,7 @@ async function createNotifications(conversationId: string, messageId: string): P
       type: "MESSAGE",
       title,
       body,
-      dataJson: JSON.stringify({ conversationId: conversation.id, messageId }),
+      dataJson: { conversationId: conversation.id, messageId },
     });
   }
   if (rows.length > 0) {
@@ -406,7 +402,7 @@ async function createNotifications(conversationId: string, messageId: string): P
     const hub = getHub();
     if (hub) {
       for (const row of rows) {
-        hub.publishToUser(row.userId, { type: "notification", notification: { title: row.title, body: row.body, ...JSON.parse(row.dataJson) } });
+        hub.publishToUser(row.userId, { type: "notification", notification: { title: row.title, body: row.body, ...row.dataJson } });
       }
     }
   }
@@ -561,7 +557,7 @@ export async function forwardMessages(messageIds: string[], targetConversationId
             seq,
             type: src.type,
             content: src.content,
-            payloadJson: src.payloadJson,
+            payloadJson: src.payloadJson === null ? Prisma.DbNull : (src.payloadJson as Prisma.InputJsonValue),
             forwardFromId: src.id,
             publishedAt: now,
             ...(src.attachments.length > 0
@@ -651,8 +647,8 @@ export async function publishScheduledMessages(): Promise<number> {
 export async function searchMessages(userId: string, q: string, opts: { conversationId?: string; senderId?: string; type?: string; from?: Date; to?: Date } = {}) {
   const trimmed = q.trim().slice(0, 200);
   if (!trimmed) return [];
-  // SQLite: LIKE-based search (case-insensitive for ASCII). Production
-  // PostgreSQL uses tsvector/GIN — documented in docs/deployment.md.
+  // PostgreSQL case-insensitive substring search (parameterized ILIKE).
+  // The pg_trgm GIN indexes in 20261225000001_postgres_query_indexes back it.
   const memberships = await prisma.conversationMember.findMany({
     where: { userId, leftAt: null, conversation: { deletedAt: null } },
     select: { conversationId: true },
@@ -667,7 +663,7 @@ export async function searchMessages(userId: string, q: string, opts: { conversa
     where: {
       conversationId: { in: convIds },
       deletedAt: null,
-      content: { contains: trimmed },
+      content: { contains: trimmed, mode: "insensitive" },
       // Unpublished scheduled messages are only visible to their author.
       OR: [
         { scheduledFor: null },

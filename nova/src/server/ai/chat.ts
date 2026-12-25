@@ -1,4 +1,5 @@
 import { prisma } from "@/server/db";
+import { jsonInput } from "@/server/json";
 import { ApiError } from "@/server/security/api";
 import { availableProviders } from "./registry";
 import { AI_TOOLS, executeTool } from "./tools";
@@ -222,7 +223,7 @@ async function* runProviderStream(ctx: {
           conversationId: ctx.conversationId,
           role: "tool",
           content: outcome.result.slice(0, 8000),
-          toolJson: JSON.stringify({ toolCallId: tc.id, tool: tc.name, status: outcome.status }),
+          toolJson: jsonInput({ toolCallId: tc.id, tool: tc.name, status: outcome.status }),
         },
         select: { id: true },
       });

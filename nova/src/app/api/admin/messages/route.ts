@@ -24,10 +24,10 @@ export const GET = withApi(
       ...(q.q
         ? {
             OR: [
-              { content: { contains: q.q } },
-              { id: { contains: q.q } },
-              { sender: { username: { contains: q.q.toLowerCase() } } },
-              { sender: { displayName: { contains: q.q } } },
+              { content: { contains: q.q, mode: "insensitive" } },
+              { id: { contains: q.q, mode: "insensitive" } },
+              { sender: { username: { contains: q.q, mode: "insensitive" } } },
+              { sender: { displayName: { contains: q.q, mode: "insensitive" } } },
             ],
           }
         : {}),

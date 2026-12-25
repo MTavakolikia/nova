@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { prisma } from "@/server/db";
+import { parseJsonObject } from "@/server/json";
 import { ApiError } from "@/server/security/api";
 import { audit } from "@/server/audit";
 import { getHub } from "@/server/realtime";
@@ -44,11 +45,11 @@ export interface ConversationSettings {
   discussionOf?: string;
 }
 
-export function parseSettings(json: string): ConversationSettings {
+export function parseSettings(value: unknown): ConversationSettings {
   try {
     return z
       .object({ slowModeSeconds: z.number().int().min(0).max(86400).optional(), discussionOf: z.string().optional() })
-      .parse(JSON.parse(json || "{}"));
+      .parse(parseJsonObject(value));
   } catch {
     return {};
   }

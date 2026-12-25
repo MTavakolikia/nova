@@ -38,8 +38,8 @@ export const GET = withApi(
         where: {
           deletedAt: null,
           OR: [
-            { username: { contains: q.slice(0, 60) } },
-            { displayName: { contains: q.slice(0, 60) } },
+            { username: { contains: q.slice(0, 60), mode: "insensitive" } },
+            { displayName: { contains: q.slice(0, 60), mode: "insensitive" } },
           ],
         },
         select: {

@@ -2,6 +2,7 @@ import * as OTPAuth from "otpauth";
 import { createHash, randomBytes } from "node:crypto";
 import { encryptField, decryptField } from "@/server/security/crypto";
 import { prisma } from "@/server/db";
+import { jsonInput, parseJsonArray } from "@/server/json";
 
 /**
  * TOTP two-factor authentication (RFC 6238) via the audited `otpauth` library.
@@ -57,14 +58,14 @@ export function hashRecoveryCode(code: string): string {
 export async function consumeRecoveryCode(userId: string, code: string): Promise<boolean> {
   const twoFa = await prisma.twoFactorSecret.findUnique({ where: { userId } });
   if (!twoFa) return false;
-  const hashedCodes: string[] = JSON.parse(twoFa.recoveryJson);
+  const hashedCodes = parseJsonArray(twoFa.recoveryJson).filter((c): c is string => typeof c === "string");
   const target = hashRecoveryCode(code);
   const idx = hashedCodes.indexOf(target);
   if (idx === -1) return false;
   const remaining = hashedCodes.filter((_, i) => i !== idx);
   await prisma.twoFactorSecret.update({
     where: { userId },
-    data: { recoveryJson: JSON.stringify(remaining) },
+    data: { recoveryJson: jsonInput(remaining) },
   });
   return true;
 }

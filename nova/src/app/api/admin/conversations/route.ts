@@ -24,9 +24,9 @@ export const GET = withApi(
       ...(q.q
         ? {
             OR: [
-              { id: { contains: q.q } },
-              { title: { contains: q.q } },
-              { description: { contains: q.q } },
+              { id: { contains: q.q, mode: "insensitive" } },
+              { title: { contains: q.q, mode: "insensitive" } },
+              { description: { contains: q.q, mode: "insensitive" } },
             ],
           }
         : {}),

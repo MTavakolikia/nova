@@ -2,7 +2,10 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/server/db";
 import { ApiError } from "@/server/security/api";
+import { parseJsonObject } from "@/server/json";
 import { getHub, type WsHub } from "@/server/realtime";
+
+export { parseJsonObject };
 
 /**
  * Shared helpers for the super-admin console API.
@@ -132,17 +135,6 @@ export async function assertAnotherActiveSuperAdmin(targetId: string): Promise<v
   });
   if (others < 1) {
     throw new ApiError(400, "last_super_admin", "At least one active super admin must remain");
-  }
-}
-
-export function parseJsonObject(json: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(json || "{}");
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
   }
 }
 

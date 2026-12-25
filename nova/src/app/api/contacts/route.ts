@@ -3,14 +3,10 @@ import { z } from "zod";
 import { withApi } from "@/server/security/api";
 import { prisma } from "@/server/db";
 import { audit } from "@/server/audit";
+import { parseJsonObject } from "@/server/json";
 
-function parsePrivacy(json: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(json || "{}");
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
+function parsePrivacy(json: unknown): Record<string, unknown> {
+  return parseJsonObject(json);
 }
 
 /** GET /api/contacts — contact list + blocked list. */

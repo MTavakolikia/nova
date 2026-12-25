@@ -1,5 +1,6 @@
 import { prisma } from "@/server/db";
 import { ApiError } from "@/server/security/api";
+import { parseJsonObject } from "@/server/json";
 
 /**
  * Authorization policies — the single source of truth for access control.
@@ -28,7 +29,7 @@ export interface Membership {
     description: string;
     avatarFileId: string | null;
     createdById: string | null;
-    settingsJson: string;
+    settingsJson: unknown;
     lastMessageAt: Date | null;
   };
 }
@@ -131,12 +132,7 @@ export async function canAccessFile(fileId: string, userId: string): Promise<boo
     select: { id: true, privacyJson: true },
   });
   if (avatarOwner) {
-    let photoSetting: unknown = "everyone";
-    try {
-      photoSetting = (JSON.parse(avatarOwner.privacyJson || "{}") as { profilePhoto?: unknown }).profilePhoto ?? "everyone";
-    } catch {
-      photoSetting = "everyone";
-    }
+    const photoSetting = parseJsonObject(avatarOwner.privacyJson).profilePhoto ?? "everyone";
     if (photoSetting === "everyone") return true;
     if (photoSetting === "contacts") {
       const reverseContact = await prisma.contact.findFirst({

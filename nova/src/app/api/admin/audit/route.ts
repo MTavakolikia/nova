@@ -22,14 +22,14 @@ export const GET = withApi(
       ...(search
         ? {
             OR: [
-              { action: { contains: q.q! } },
-              { targetId: { contains: q.q! } },
-              { targetType: { contains: q.q! } },
-              { ip: { contains: q.q! } },
+              { action: { contains: q.q!, mode: "insensitive" } },
+              { targetId: { contains: q.q!, mode: "insensitive" } },
+              { targetType: { contains: q.q!, mode: "insensitive" } },
+              { ip: { contains: q.q!, mode: "insensitive" } },
               { user: { is: { OR: [
-                { username: { contains: search } },
-                { email: { contains: search } },
-                { displayName: { contains: q.q! } },
+                { username: { contains: search, mode: "insensitive" } },
+                { email: { contains: search, mode: "insensitive" } },
+                { displayName: { contains: q.q!, mode: "insensitive" } },
               ] } } },
             ],
           }

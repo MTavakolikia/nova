@@ -28,13 +28,16 @@ function validStr(v, max = 512) {
   return typeof v === "string" && v.length > 0 && v.length <= max;
 }
 
-function parseJsonObject(json) {
-  try {
-    const parsed = JSON.parse(json || "{}");
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
+function parseJsonObject(value) {
+  let candidate = value;
+  if (typeof candidate === "string") {
+    try {
+      candidate = JSON.parse(candidate || "{}");
+    } catch {
+      return {};
+    }
   }
+  return candidate && typeof candidate === "object" && !Array.isArray(candidate) ? candidate : {};
 }
 
 class Hub {
