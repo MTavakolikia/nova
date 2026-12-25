@@ -6,10 +6,29 @@
  */
 import { PrismaClient } from "@prisma/client";
 import { hash } from "@node-rs/argon2";
+import {
+  describeDatabaseTarget,
+  getRuntimeDatabaseUrl,
+  parsePostgresUrl,
+} from "../server/runtime-config.mjs";
 
-const prisma = new PrismaClient();
+function createPrisma() {
+  const raw = parsePostgresUrl(process.env.DATABASE_URL, "DATABASE_URL");
+  const runtimeUrl = getRuntimeDatabaseUrl(raw.toString());
+  return new PrismaClient({ datasourceUrl: runtimeUrl, errorFormat: "minimal" });
+}
+
+const prisma = createPrisma();
 
 async function main() {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+  } catch (err) {
+    console.error(
+      `PostgreSQL is unavailable at ${describeDatabaseTarget(parsePostgresUrl(process.env.DATABASE_URL, "DATABASE_URL").toString())}: ${err instanceof Error ? err.message : String(err)}`
+    );
+    process.exit(1);
+  }
   const existingUsers = await prisma.user.count();
   const existingConversations = await prisma.conversation.count();
   if (existingUsers > 0 && existingConversations > 0) {
@@ -17,9 +36,13 @@ async function main() {
     return;
   }
   // Partial previous seed → reset cleanly and start over.
-  await prisma.user.deleteMany({});
+  // Remove dependent rows in FK-safe order before re-seeding partial data.
   await prisma.message.deleteMany({});
   await prisma.conversation.deleteMany({});
+  await prisma.contact.deleteMany({});
+  await prisma.notification.deleteMany({});
+  await prisma.userAISettings.deleteMany({});
+  await prisma.user.deleteMany({});
 
   const passwordHash = await hash("NovaDemo!2026x");
   const alice = await prisma.user.create({
