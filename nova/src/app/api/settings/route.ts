@@ -6,6 +6,48 @@ import { revokeAllSessions } from "@/server/auth/session";
 import { audit } from "@/server/audit";
 import { getHub } from "@/server/realtime";
 import { jsonInput, parseJsonObject } from "@/server/json";
+import {
+  MOTION_CATEGORIES,
+  MOTION_FEATURES,
+  MOTION_MODES,
+  MOTION_PREFERENCES_VERSION,
+  mergeMotionPreferences,
+  sanitizeMotionPreferences,
+} from "@/shared/motion/motion-config";
+
+const motionOverrideSchema = z.enum(["inherit", "on", "off"]);
+const allMotionFeatures = new Set<string>([
+  ...MOTION_FEATURES.messaging,
+  ...MOTION_FEATURES.navigation,
+  ...MOTION_FEATURES.interface,
+  ...MOTION_FEATURES.decorative,
+  ...MOTION_FEATURES.media,
+  ...MOTION_FEATURES.ai,
+]);
+const allMotionCategories = new Set<string>(MOTION_CATEGORIES);
+
+const motionSchema = z.object({
+  version: z.literal(MOTION_PREFERENCES_VERSION).optional(),
+  mode: z.enum(MOTION_MODES).optional(),
+  categories: z
+    .record(z.string(), motionOverrideSchema)
+    .refine((value) => Object.keys(value).every((key) => allMotionCategories.has(key)), {
+      message: "Unknown motion category",
+    })
+    .optional(),
+  features: z
+    .record(z.string(), motionOverrideSchema)
+    .refine((value) => Object.keys(value).every((key) => allMotionFeatures.has(key)), {
+      message: "Unknown motion feature",
+    })
+    .optional(),
+});
+
+const appearanceSchema = z.object({
+  accent: z.enum(["indigo", "violet", "emerald", "rose", "amber", "sky"]).optional(),
+  density: z.enum(["comfortable", "compact"]).optional(),
+  fontSize: z.enum(["small", "medium", "large"]).optional(),
+});
 
 const privacySchema = z.object({
   lastSeen: z.enum(["everyone", "contacts", "nobody"]).optional(),
@@ -26,6 +68,8 @@ const prefsSchema = z.object({
   theme: z.enum(["light", "dark", "system"]).optional(),
   locale: z.enum(["en", "fa"]).optional(),
   aiConsent: z.boolean().optional(),
+  motion: motionSchema.optional(),
+  appearance: appearanceSchema.optional(),
 });
 
 const patchSchema = z.object({
@@ -51,7 +95,26 @@ export const PATCH = withApi(
 
     const privacy = mergeJson(user.privacyJson, input.privacy);
     const notifications = mergeJson(user.notifJson, input.notifications);
+    const currentPrefs = parseJsonObject(user.prefsJson);
     const preferences = mergeJson(user.prefsJson, input.preferences);
+    // Appearance settings arrive as partial patches; keep existing values.
+    if (input.preferences?.appearance) {
+      preferences.appearance = {
+        ...(isPlainObject(currentPrefs.appearance) ? currentPrefs.appearance : {}),
+        ...input.preferences.appearance,
+      };
+    }
+    // Motion preferences: the client always sends the full versioned object
+    // (so cleared overrides are truly removed, including after "Reset to
+    // defaults"). Unversioned payloads are treated as partial patches and
+    // merged. Both paths sanitize so unknown fields never enter the DB.
+    if (input.preferences?.motion) {
+      const incoming = input.preferences.motion;
+      preferences.motion =
+        incoming.version === MOTION_PREFERENCES_VERSION
+          ? sanitizeMotionPreferences(incoming)
+          : mergeMotionPreferences(sanitizeMotionPreferences(currentPrefs.motion), incoming);
+    }
 
     await prisma.user.update({
       where: { id: auth!.userId },
@@ -140,4 +203,8 @@ export const DELETE = withApi(
 
 function mergeJson(existing: unknown, patch: Record<string, unknown> | undefined): Record<string, unknown> {
   return { ...parseJsonObject(existing), ...(patch ?? {}) };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

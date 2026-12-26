@@ -144,7 +144,7 @@ export function AiPanel({ onClose }: { onClose: () => void }) {
   const models = modelsData?.models ?? [];
 
   return (
-    <aside className="fixed inset-y-0 end-0 z-40 flex w-full md:w-[420px] flex-col border-s border-app bg-app shadow-2xl" aria-label="AI assistant">
+    <aside className="motion-ai-panel fixed inset-y-0 end-0 z-40 flex w-full md:w-[420px] flex-col border-s border-app bg-app shadow-2xl" aria-label="AI assistant">
       <header className="flex items-center gap-2 border-b border-app px-3 py-2.5">
         <Sparkles className="h-5 w-5 text-accent" />
         <h2 className="flex-1 text-sm font-semibold text-main">{t(locale, "aiChat")}</h2>
@@ -235,9 +235,16 @@ export function AiPanel({ onClose }: { onClose: () => void }) {
         ))}
         {streaming && (
           <div className="mb-3 flex justify-start">
-            <div className="ai-markdown max-w-[90%] rounded-2xl rounded-es-sm border border-app bg-secondary px-3 py-2 text-sm text-main">
+            <div className="motion-ai-panel ai-markdown max-w-[90%] rounded-2xl rounded-es-sm border border-app bg-secondary px-3 py-2 text-sm text-main">
               {streamText ? (
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{streamText}</ReactMarkdown>
+                <>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{streamText}</ReactMarkdown>
+                  <span
+                    className="motion-streaming-cursor ms-0.5 inline-block h-4 w-1.5 translate-y-0.5 rounded-sm bg-accent align-baseline"
+                    aria-hidden="true"
+                    data-testid="ai-streaming-cursor"
+                  />
+                </>
               ) : (
                 <Loader2 className="h-4 w-4 animate-spin text-secondary" />
               )}

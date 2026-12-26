@@ -76,7 +76,7 @@ export function Modal({
 
   return (
     <div
-      className={cn("fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]", className)}
+      className={cn("motion-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]", className)}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -87,7 +87,7 @@ export function Modal({
         aria-modal="true"
         aria-label={label}
         tabIndex={-1}
-        className={cn("w-full max-w-md rounded-2xl border border-app bg-app text-main shadow-2xl outline-none", panelClassName)}
+        className={cn("motion-modal-panel w-full max-w-md rounded-2xl border border-app bg-app text-main shadow-2xl outline-none", panelClassName)}
       >
         {children}
       </div>

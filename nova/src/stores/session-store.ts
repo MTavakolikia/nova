@@ -16,7 +16,19 @@ export interface CurrentUser {
   twoFactorEnabled?: boolean;
   privacy?: Record<string, string | boolean>;
   notifications?: Record<string, boolean>;
-  preferences?: { theme?: "light" | "dark" | "system"; locale?: Locale; aiConsent?: boolean };
+  preferences?: {
+    theme?: "light" | "dark" | "system";
+    locale?: Locale;
+    aiConsent?: boolean;
+    /** Centralized animation preferences persisted per account. */
+    motion?: Record<string, unknown>;
+    /** Visual personalization persisted per account. */
+    appearance?: {
+      accent?: string;
+      density?: string;
+      fontSize?: string;
+    };
+  };
 }
 
 interface SessionState {

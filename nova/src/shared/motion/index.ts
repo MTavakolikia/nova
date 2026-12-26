@@ -1,0 +1,11 @@
+export * from "./motion-config";
+export * from "./motion-labels";
+export * from "./motion-presets";
+export * from "./motion-preferences";
+export * from "./animation-registry";
+export { MotionProvider } from "./motion-provider";
+export { MotionContext, useMotionContext } from "./motion-context";
+export type { MotionContextValue, MotionSyncState } from "./motion-context";
+export { useMotionPreferences } from "./hooks/use-motion-preferences";
+export { useMotionEnabled, useAnimationRoleEnabled } from "./hooks/use-motion-enabled";
+export { useReducedMotion, useAnimationsDisabled } from "./hooks/use-reduced-motion";

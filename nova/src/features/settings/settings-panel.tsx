@@ -2,12 +2,29 @@
 
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Monitor, Moon, Sun, ShieldCheck, Download, Trash2, Upload, MailCheck, Loader2 } from "lucide-react";
+import { Monitor, Moon, Sun, ShieldCheck, Download, Trash2, Upload, MailCheck, Loader2, RotateCcw } from "lucide-react";
 import { api } from "@/lib/api";
 import { useSessionStore, type CurrentUser } from "@/stores/session-store";
 import { t, LOCALES } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useAiModels, uploadFile } from "@/hooks/use-app-data";
+import { useAppearanceContext } from "@/shared/appearance/appearance-context";
+import {
+  APPEARANCE_ACCENTS,
+  APPEARANCE_DENSITIES,
+  APPEARANCE_FONT_SIZES,
+  type AppearanceAccent,
+  type AppearanceDensity,
+  type AppearanceFontSize,
+} from "@/shared/appearance/appearance";
+import {
+  APPEARANCE_ACCENT_LABELS,
+  APPEARANCE_DENSITY_LABELS,
+  APPEARANCE_FONT_SIZE_LABELS,
+  appearanceCopy,
+  appearanceLabel,
+} from "@/shared/appearance/appearance-labels";
+import { AnimationControlCenter } from "./animation-control-center";
 
 type Tab = "profile" | "privacy" | "security" | "appearance" | "notifications" | "ai";
 
@@ -467,12 +484,29 @@ function SecurityTab() {
 // Appearance
 // ---------------------------------------------------------------------------
 
+const ACCENT_SWATCHES: Record<AppearanceAccent, string> = {
+  indigo: "#4f46e5",
+  violet: "#7c3aed",
+  emerald: "#059669",
+  rose: "#e11d48",
+  amber: "#d97706",
+  sky: "#0284c7",
+};
+
 function AppearanceTab() {
   const locale = useSessionStore((s) => s.locale);
   const theme = useSessionStore((s) => s.theme);
   const setTheme = useSessionStore((s) => s.setTheme);
   const setLocale = useSessionStore((s) => s.setLocale);
   const updateUser = useUpdateUser();
+  const {
+    preferences: appearance,
+    syncState: appearanceSyncState,
+    setAppearance,
+    reset: resetAppearance,
+  } = useAppearanceContext();
+  const isDefaultAppearance =
+    appearance.accent === "indigo" && appearance.density === "comfortable" && appearance.fontSize === "medium";
 
   async function persist(patch: Record<string, string>) {
     try {
@@ -487,7 +521,7 @@ function AppearanceTab() {
     <section className="space-y-6">
       <div>
         <h3 className="mb-2 text-sm font-semibold text-main">{t(locale, "theme")}</h3>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {([
             ["light", Sun], ["dark", Moon], ["system", Monitor],
           ] as Array<["light" | "dark" | "system", React.ComponentType<{ className?: string }>]>).map(
@@ -527,6 +561,105 @@ function AppearanceTab() {
           ))}
         </div>
       </div>
+
+      {/* Visual personalization: accent, density and font size */}
+      <div className="space-y-5 rounded-2xl border border-app bg-secondary/40 p-4" data-testid="appearance-personalization">
+        <div>
+          <h3 className="text-sm font-semibold text-main">{appearanceCopy("accent", locale)}</h3>
+          <p className="mt-0.5 text-xs text-secondary">{appearanceCopy("accentHint", locale)}</p>
+          <div className="mt-2.5 flex flex-wrap gap-2" role="group" aria-label={appearanceCopy("accent", locale)}>
+            {APPEARANCE_ACCENTS.map((accent) => {
+              const active = appearance.accent === accent;
+              const label = appearanceLabel(APPEARANCE_ACCENT_LABELS[accent], locale);
+              return (
+                <button
+                  key={accent}
+                  type="button"
+                  aria-pressed={active}
+                  aria-label={label}
+                  data-testid={`accent-${accent}`}
+                  onClick={() => setAppearance({ accent })}
+                  className={cn(
+                    "flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+                    active ? "border-accent bg-app text-main ring-2 ring-accent/30" : "border-app bg-app text-secondary hover:bg-tertiary"
+                  )}
+                >
+                  <span
+                    className="h-4 w-4 rounded-full ring-2 ring-white/70 dark:ring-black/30"
+                    style={{ backgroundColor: ACCENT_SWATCHES[accent] }}
+                    aria-hidden="true"
+                  />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <h3 className="text-sm font-semibold text-main">{appearanceCopy("density", locale)}</h3>
+            <p className="mt-0.5 text-xs text-secondary">{appearanceCopy("densityHint", locale)}</p>
+            <div className="mt-2 flex gap-2" role="group" aria-label={appearanceCopy("density", locale)}>
+              {APPEARANCE_DENSITIES.map((density: AppearanceDensity) => (
+                <button
+                  key={density}
+                  type="button"
+                  aria-pressed={appearance.density === density}
+                  onClick={() => setAppearance({ density })}
+                  className={cn(
+                    "rounded-lg px-3 py-1.5 text-xs font-medium",
+                    appearance.density === density ? "bg-accent text-white" : "bg-secondary text-main hover:bg-tertiary"
+                  )}
+                >
+                  {appearanceLabel(APPEARANCE_DENSITY_LABELS[density], locale)}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold text-main">{appearanceCopy("fontSize", locale)}</h3>
+            <p className="mt-0.5 text-xs text-secondary">{appearanceCopy("fontSizeHint", locale)}</p>
+            <div className="mt-2 flex gap-2" role="group" aria-label={appearanceCopy("fontSize", locale)}>
+              {APPEARANCE_FONT_SIZES.map((size: AppearanceFontSize) => (
+                <button
+                  key={size}
+                  type="button"
+                  aria-pressed={appearance.fontSize === size}
+                  onClick={() => setAppearance({ fontSize: size })}
+                  className={cn(
+                    "rounded-lg px-3 py-1.5 text-xs font-medium",
+                    appearance.fontSize === size ? "bg-accent text-white" : "bg-secondary text-main hover:bg-tertiary"
+                  )}
+                >
+                  {appearanceLabel(APPEARANCE_FONT_SIZE_LABELS[size], locale)}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={resetAppearance}
+            disabled={isDefaultAppearance}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-secondary px-3 py-1.5 text-xs font-medium text-main hover:bg-tertiary disabled:opacity-40"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            {appearanceCopy("resetAppearance", locale)}
+          </button>
+          <span role="status" className="text-xs text-secondary" data-testid="appearance-sync-state">
+            {appearanceSyncState === "syncing" && appearanceCopy("appearanceSyncing", locale)}
+            {appearanceSyncState === "synced" && appearanceCopy("appearanceSaved", locale)}
+            {appearanceSyncState === "error" && (
+              <span className="text-danger">{appearanceCopy("appearanceSyncFailed", locale)}</span>
+            )}
+          </span>
+        </div>
+      </div>
+
+      <AnimationControlCenter />
     </section>
   );
 }

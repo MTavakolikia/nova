@@ -12,11 +12,13 @@ import {
   Megaphone,
   MessageSquare,
   Moon,
+  Palette,
   Paperclip,
   Pin,
   Search,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Users,
@@ -38,6 +40,9 @@ type Copy = {
   featuresTitle: string;
   featuresLead: string;
   features: Array<{ icon: typeof MessageSquare; title: string; body: string }>;
+  motionTitle: string;
+  motionLead: string;
+  motionPoints: string[];
   aiTitle: string;
   aiLead: string;
   aiPoints: string[];
@@ -80,7 +85,18 @@ const COPY: { en: Copy; fa: Copy } = {
       { icon: Paperclip, title: "Rich media", body: "Drag-in attachments with upload progress and cancellation, image lightbox with zoom, and file downloads." },
       { icon: Users, title: "Groups and invites", body: "Member roles, invite links, slow mode, message pinning and reporting." },
       { icon: Languages, title: "English and Persian", body: "Full right-to-left layout support for Persian, plus light, dark and system themes." },
+      { icon: Palette, title: "Personal appearance", body: "Custom accent colors, compact message density and adjustable font size, synced to your account." },
+      { icon: SlidersHorizontal, title: "Animation Control Center", body: "Full, Balanced, Minimal or No Animations — with independent controls for messaging, navigation, interface, decorative, media and AI motion." },
       { icon: KeyRound, title: "Account security", body: "TOTP two-factor authentication, session management, email verification and password reset flows." },
+    ],
+    motionTitle: "Motion that respects you",
+    motionLead:
+      "Nova's centralized animation engine adapts to your device and your preferences. Choose a global mode, override any category, and changes apply instantly — no reload required.",
+    motionPoints: [
+      "Follows your operating system's reduced-motion preference automatically",
+      "Independent controls for messaging, navigation, interface, decorative, media and AI animations",
+      "Decorative effects pause in hidden tabs and never block functional feedback",
+      "Synced to your account so every device feels the same",
     ],
     aiTitle: "An AI workspace that asks first",
     aiLead:
@@ -140,7 +156,18 @@ const COPY: { en: Copy; fa: Copy } = {
       { icon: Paperclip, title: "رسانه‌های غنی", body: "پیوست فایل با نمایش پیشرفت و امکان لغو، پیش‌نمایش تصویر با بزرگ‌نمایی و دانلود." },
       { icon: Users, title: "گروه‌ها و دعوت‌ها", body: "نقش‌های اعضا، لینک دعوت، حالت آهسته، سنجاق پیام و گزارش تخلف." },
       { icon: Languages, title: "انگلیسی و فارسی", body: "پشتیبانی کامل راست‌به‌چپ برای فارسی، همراه با پوسته روشن، تیره و سیستمی." },
+      { icon: Palette, title: "ظاهر شخصی", body: "رنگ تأکیدی دلخواه، تراکم فشرده پیام‌ها و اندازه قلم قابل تنظیم، همگام با حساب شما." },
+      { icon: SlidersHorizontal, title: "مرکز کنترل انیمیشن", body: "حالت‌های کامل، متعادل، حداقلی یا بدون انیمیشن — با کنترل مستقل برای پیام‌رسانی، ناوبری، رابط کاربری، تزئینی، رسانه و هوش مصنوعی." },
       { icon: KeyRound, title: "امنیت حساب", body: "ورود دو مرحله‌ای TOTP، مدیریت نشست‌ها، تأیید ایمیل و بازیابی رمز عبور." },
+    ],
+    motionTitle: "حرکتی که به شما احترام می‌گذارد",
+    motionLead:
+      "موتور انیمیشن متمرکز نوا خود را با دستگاه و ترجیحات شما تطبیق می‌دهد. یک حالت کلی انتخاب کنید، هر دسته را جداگانه تنظیم کنید و تغییرات فوراً بدون بارگذاری مجدد اعمال می‌شوند.",
+    motionPoints: [
+      "پیروی خودکار از تنظیم کاهش حرکت سیستم‌عامل",
+      "کنترل مستقل برای انیمیشن‌های پیام‌رسانی، ناوبری، رابط کاربری، تزئینی، رسانه و هوش مصنوعی",
+      "توقف جلوه‌های تزئینی در زبانه‌های پنهان بدون از بین بردن بازخوردهای کاربردی",
+      "همگام‌سازی با حساب شما تا همه دستگاه‌ها تجربه‌ای یکسان داشته باشند",
     ],
     aiTitle: "دستیار هوشمندی که اول می‌پرسد",
     aiLead:
@@ -217,7 +244,16 @@ export function LandingPage() {
       window.matchMedia("(prefers-color-scheme: dark)").matches);
 
   return (
-    <div className="landing-shell min-h-dvh text-main" dir={fa ? "rtl" : "ltr"}>
+    <div className="landing-shell relative min-h-dvh overflow-hidden text-main" dir={fa ? "rtl" : "ltr"}>
+      {/* Decorative ambient layer — respects the decorative animation switch
+          and pauses when the tab is hidden. Purely presentational. */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
+        <div className="motion-ambient motion-float absolute -top-28 end-[-5rem] h-72 w-72 rounded-full bg-accent/15 blur-3xl" />
+        <div
+          className="motion-ambient motion-float absolute top-[38rem] start-[-7rem] h-80 w-80 rounded-full bg-sky-500/10 blur-3xl"
+          style={{ animationDelay: "1.4s" }}
+        />
+      </div>
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:absolute focus:start-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-accent focus:px-3 focus:py-2 focus:text-sm focus:text-white"
@@ -225,7 +261,7 @@ export function LandingPage() {
         {fa ? "رفتن به محتوای اصلی" : "Skip to main content"}
       </a>
 
-      <header className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-6">
+      <header className="relative z-10 mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-6">
         <a href="#top" className="flex items-center gap-2.5 rounded-lg">
           <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent text-base font-bold text-white shadow-sm">
             N
@@ -269,22 +305,36 @@ export function LandingPage() {
         </div>
       </header>
 
-      <main id="main-content">
+      <main id="main-content" className="relative z-10">
         {/* Hero */}
         <section id="top" className="mx-auto grid w-full max-w-6xl items-center gap-10 px-4 pb-14 pt-6 sm:px-6 lg:grid-cols-[1.05fr_0.95fr] lg:pt-12">
           <div>
-            <p className="inline-flex items-center gap-2 rounded-full border border-app bg-secondary px-3 py-1 text-xs font-medium text-secondary">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+            <p
+              className="motion-hero-reveal inline-flex items-center gap-2 rounded-full border border-app bg-secondary px-3 py-1 text-xs font-medium text-secondary"
+              style={{ "--reveal-index": 0 } as React.CSSProperties}
+            >
+              <span className="motion-reaction-pop h-1.5 w-1.5 rounded-full bg-accent" />
               {c.badge}
             </p>
-            <h1 className="mt-4 text-3xl font-semibold leading-tight tracking-tight text-main sm:text-4xl lg:text-[2.6rem]">
+            <h1
+              className="motion-hero-reveal mt-4 text-3xl font-semibold leading-tight tracking-tight text-main sm:text-4xl lg:text-[2.6rem]"
+              style={{ "--reveal-index": 1 } as React.CSSProperties}
+            >
               {c.h1}
             </h1>
-            <p className="mt-4 max-w-xl text-base leading-relaxed text-secondary">{c.lead}</p>
-            <div className="mt-6 flex flex-wrap items-center gap-3">
+            <p
+              className="motion-hero-reveal mt-4 max-w-xl text-base leading-relaxed text-secondary"
+              style={{ "--reveal-index": 2 } as React.CSSProperties}
+            >
+              {c.lead}
+            </p>
+            <div
+              className="motion-hero-reveal mt-6 flex flex-wrap items-center gap-3"
+              style={{ "--reveal-index": 3 } as React.CSSProperties}
+            >
               <a
                 href="#login"
-                className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
+                className="motion-gradient-move inline-flex items-center gap-2 rounded-xl bg-accent bg-gradient-to-r from-accent via-accent to-indigo-500 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90"
               >
                 {c.ctaPrimary}
                 <ArrowRight className="h-4 w-4 rtl:rotate-180" />
@@ -298,7 +348,11 @@ export function LandingPage() {
             </div>
           </div>
 
-          <div id="login" className="scroll-mt-6">
+          <div
+            id="login"
+            className="motion-hero-reveal scroll-mt-6"
+            style={{ "--reveal-index": 2 } as React.CSSProperties}
+          >
             <LoginScreen embedded />
             <p className="mt-3 text-center text-[11px] leading-relaxed text-secondary">
               {fa ? "رمزنگاری سرتاسری نیست؛ برای جزئیات بخش امنیت را ببینید." : "Not end-to-end encrypted — see the security section."}
@@ -311,7 +365,11 @@ export function LandingPage() {
           <p className="mb-3 text-center text-xs font-semibold uppercase tracking-wider text-secondary">
             {c.previewLabel}
           </p>
-          <div className="surface-elevated overflow-hidden rounded-2xl border border-app">
+          <div className="surface-elevated motion-hero-reveal relative overflow-hidden rounded-2xl border border-app">
+            <div
+              aria-hidden="true"
+              className="motion-shimmer absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-accent/70 to-transparent"
+            />
             <div className="grid min-h-[320px] grid-cols-1 md:grid-cols-[150px_220px_1fr_190px]">
               {/* mock rail */}
               <div className="hidden flex-col items-center gap-3 border-e border-app bg-secondary/70 py-4 md:flex">
@@ -415,13 +473,92 @@ export function LandingPage() {
           </div>
         </section>
 
+        {/* Animation Control Center showcase */}
+        <section
+          id="motion"
+          aria-labelledby="motion-heading"
+          className="mx-auto w-full max-w-6xl scroll-mt-6 px-4 pb-14 sm:px-6"
+        >
+          <div className="grid gap-8 rounded-2xl border border-app bg-secondary/40 p-6 sm:p-8 lg:grid-cols-[1.1fr_0.9fr]">
+            <div>
+              <p className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent">
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" /> {fa ? "کنترل حرکت" : "Motion control"}
+              </p>
+              <h2 id="motion-heading" className="mt-3 text-2xl font-semibold tracking-tight text-main">
+                {c.motionTitle}
+              </h2>
+              <p className="mt-3 max-w-xl text-sm leading-relaxed text-secondary">{c.motionLead}</p>
+              <ul className="mt-5 space-y-2.5">
+                {c.motionPoints.map((point) => (
+                  <li key={point} className="flex items-start gap-2.5 text-sm text-main">
+                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent">
+                      <CheckCheck className="h-3 w-3" aria-hidden="true" />
+                    </span>
+                    {point}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div aria-hidden="true" className="rounded-2xl border border-app bg-app p-4 shadow-sm">
+              <div className="flex items-center gap-2 text-xs font-semibold text-main">
+                <Sparkles className="h-3.5 w-3.5 text-accent" />
+                {fa ? "مرکز کنترل انیمیشن" : "Animation Control Center"}
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                {(fa
+                  ? ["حرکت کامل", "متعادل", "حداقلی", "بدون انیمیشن"]
+                  : ["Full Motion", "Balanced", "Minimal", "No Animations"]
+                ).map((label, index) => (
+                  <div
+                    key={label}
+                    className={cn(
+                      "rounded-xl border px-2.5 py-2 text-[11px] font-medium",
+                      index === 1
+                        ? "border-accent bg-accent/10 text-accent ring-1 ring-accent/30"
+                        : "border-app bg-secondary/60 text-secondary"
+                    )}
+                  >
+                    {label}
+                  </div>
+                ))}
+              </div>
+              <div className="mt-3 space-y-1.5">
+                {(fa
+                  ? ["پیام‌رسانی", "ناوبری", "رابط کاربری", "تزئینی", "رسانه", "هوش مصنوعی"]
+                  : ["Messaging", "Navigation", "Interface", "Decorative", "Media", "AI"]
+                ).map((label, index) => (
+                  <div
+                    key={label}
+                    className="flex items-center justify-between rounded-lg bg-secondary/60 px-2.5 py-1.5 text-[11px] text-main"
+                  >
+                    {label}
+                    <span
+                      className={cn(
+                        "h-4 w-7 rounded-full p-0.5",
+                        index === 3 ? "bg-tertiary" : "bg-accent"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "block h-3 w-3 rounded-full bg-white transition-transform",
+                          index === 3 ? "translate-x-0 rtl:-translate-x-0" : "translate-x-3 rtl:-translate-x-3"
+                        )}
+                      />
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
         {/* Features */}
         <section id="features" className="mx-auto w-full max-w-6xl scroll-mt-6 px-4 py-14 sm:px-6">
           <h2 className="text-2xl font-semibold tracking-tight text-main">{c.featuresTitle}</h2>
           <p className="mt-2 max-w-2xl text-sm text-secondary">{c.featuresLead}</p>
           <ul className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {c.features.map(({ icon: Icon, title, body }) => (
-              <li key={title} className="rounded-2xl border border-app bg-app p-5">
+              <li key={title} className="rounded-2xl border border-app bg-app p-5 transition-transform hover:-translate-y-0.5">
                 <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/10 text-accent">
                   <Icon className="h-4 w-4" />
                 </span>
@@ -477,7 +614,7 @@ export function LandingPage() {
         </section>
       </main>
 
-      <footer className="border-t border-app py-6">
+      <footer className="relative z-10 border-t border-app py-6">
         <p className="mx-auto max-w-6xl px-4 text-center text-xs text-secondary sm:px-6">{c.footer}</p>
       </footer>
     </div>

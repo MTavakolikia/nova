@@ -86,7 +86,7 @@ export function MessageBubble({
   return (
     <div
       className={cn(
-        "group my-1 flex items-end gap-2",
+        "motion-message-enter group my-1 flex items-end gap-2",
         mine ? "justify-end" : "justify-start",
         selected && "rounded-2xl bg-accent/5"
       )}
@@ -137,7 +137,7 @@ export function MessageBubble({
 
         {/* Reaction picker */}
         {pickerOpen && !selectable && !isPending && (
-          <div className={cn("absolute -top-12 z-20 flex gap-0.5 rounded-full border border-app bg-app px-2 py-1 shadow-lg", mine ? "end-0" : "start-0")}>
+          <div className={cn("motion-reaction-pop absolute -top-12 z-20 flex gap-0.5 rounded-full border border-app bg-app px-2 py-1 shadow-lg", mine ? "end-0" : "start-0")}>
             {QUICK_REACTIONS.map((e) => (
               <button
                 key={e}

@@ -1,4 +1,8 @@
 import type { Metadata, Viewport } from "next";
+import { MotionProvider } from "@/shared/motion";
+import { buildMotionBootScript } from "@/shared/motion/motion-config";
+import { AppearanceProvider } from "@/shared/appearance";
+import { buildAppearanceBootScript } from "@/shared/appearance/appearance";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -42,8 +46,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             __html: `(function(){try{var m=document.cookie.match(/(?:^|; )nova_theme=(light|dark|system)/);var t=m?m[1]:"system";var dark=t==="dark"||(t==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches);if(dark)document.documentElement.classList.add("dark");var l=document.cookie.match(/(?:^|; )nova_locale=(en|fa)/);if(l){document.documentElement.lang=l[1];document.documentElement.dir=l[1]==="fa"?"rtl":"ltr";}}catch(e){}})();`,
           }}
         />
+        <script dangerouslySetInnerHTML={{ __html: buildMotionBootScript() }} />
+        <script dangerouslySetInnerHTML={{ __html: buildAppearanceBootScript() }} />
       </head>
-      <body>{children}</body>
+      <body>
+        <MotionProvider>
+          <AppearanceProvider>{children}</AppearanceProvider>
+        </MotionProvider>
+      </body>
     </html>
   );
 }
