@@ -69,6 +69,8 @@ model User {
   folders          ChatFolder[]
   invitesCreated   GroupInvitation[]
   aiExecutions     AIExecution[]
+  pollVotes        PollVote[]
+  checklistCompleted ChecklistItem[] @relation("ChecklistCompletedBy")
 
   @@index([role])
   @@index([username(ops: raw("gin_trgm_ops"))], type: Gin, map: "User_username_trgm_idx")
@@ -192,7 +194,7 @@ model Message {
   senderId      String?
   /// Global monotonic-ish ordering per table; conversation ordering uses (conversationId, seq)
   seq           Int       @unique
-  type          String    @default("TEXT") // TEXT | IMAGE | VIDEO | VOICE | AUDIO | DOCUMENT | SYSTEM | POLL | CONTACT | LOCATION | CODE
+  type          String    @default("TEXT") // TEXT | IMAGE | VIDEO | VOICE | AUDIO | DOCUMENT | SYSTEM | POLL | QUIZ | CHECKLIST | CONTACT | LOCATION | CODE
   content       String    @default("")
   /// JSONB: message entities (bold/italic/code/link spans) — safe rendering data
   entitiesJson  Json      @default("[]")
@@ -220,6 +222,8 @@ model Message {
   readReceipts MessageReadReceipt[]
   deliveredReceipts MessageDeliveryReceipt[]
   edits        MessageEdit[]
+  poll         Poll?
+  checklist    Checklist?
 
   @@index([conversationId, seq])
   @@index([content(ops: raw("gin_trgm_ops"))], type: Gin, map: "Message_content_trgm_idx")
@@ -306,6 +310,85 @@ model MessageDraft {
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
   @@id([userId, conversationId])
+}
+
+// ---------------------------------------------------------------------------
+// Polls, quizzes and shared checklists (attached 1:1 to structured messages)
+// ---------------------------------------------------------------------------
+
+model Poll {
+  id            String    @id @default(cuid())
+  messageId     String    @unique
+  /// POLL | QUIZ
+  kind          String    @default("POLL")
+  question      String
+  anonymous     Boolean   @default(true)
+  allowMultiple Boolean   @default(false)
+  closedAt      DateTime?
+  createdAt     DateTime  @default(now())
+
+  message Message      @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  options PollOption[]
+  votes   PollVote[]
+
+  @@index([closedAt])
+}
+
+model PollOption {
+  id        String @id @default(cuid())
+  pollId    String
+  text      String
+  orderIdx  Int    @default(0)
+  /// Correct answer flag for quizzes; ignored for polls.
+  isCorrect Boolean @default(false)
+
+  poll  Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  votes PollVote[]
+
+  @@unique([pollId, orderIdx])
+  @@index([pollId])
+}
+
+model PollVote {
+  id        String   @id @default(cuid())
+  pollId    String
+  optionId  String
+  userId    String
+  createdAt DateTime @default(now())
+
+  poll   Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  option PollOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  user   User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([pollId, optionId, userId])
+  @@index([pollId, userId])
+  @@index([userId])
+}
+
+model Checklist {
+  id        String   @id @default(cuid())
+  messageId String   @unique
+  title     String   @default("")
+  createdAt DateTime @default(now())
+
+  message Message         @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  items   ChecklistItem[]
+}
+
+model ChecklistItem {
+  id          String    @id @default(cuid())
+  checklistId String
+  text        String
+  orderIdx    Int       @default(0)
+  done        Boolean   @default(false)
+  doneById    String?
+  doneAt      DateTime?
+
+  checklist Checklist @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  doneBy    User?     @relation("ChecklistCompletedBy", fields: [doneById], references: [id], onDelete: SetNull)
+
+  @@unique([checklistId, orderIdx])
+  @@index([checklistId])
 }
 
 model GroupInvitation {
