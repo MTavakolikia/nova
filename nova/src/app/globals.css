@@ -213,6 +213,19 @@ button:disabled,
   border: 1px solid var(--border);
 }
 
+/* Spoiler text in rich messages: hidden until hover/focus (keyboard aware). */
+.rich-spoiler {
+  border-radius: 0.25rem;
+  background: color-mix(in srgb, var(--fg) 78%, transparent);
+  color: transparent;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.rich-spoiler:hover,
+.rich-spoiler:focus {
+  background: transparent;
+  color: inherit;
+}
+
 /* Small skeleton shimmer used by loading states */
 @keyframes nova-shimmer {
   0% { background-position: 200% 0; }
