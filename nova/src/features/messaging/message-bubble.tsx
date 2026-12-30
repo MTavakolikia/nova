@@ -10,6 +10,8 @@ import { t, formatDateTime } from "@/lib/i18n";
 import { initialsOf, avatarGradient, cn, formatBytes, formatDuration, truncate } from "@/lib/utils";
 import { fileUrl } from "@/lib/api";
 import type { ChatAttachment, ChatMessage } from "@/hooks/use-app-data";
+import { RichText } from "@/components/ui/rich-text";
+import { PollCard, ChecklistCard } from "./structured-message";
 
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉"];
 
@@ -176,7 +178,7 @@ export function MessageBubble({
             </div>
           )}
 
-          <MessageContent message={m} onOpenImage={onOpenImage} />
+          <MessageContent message={m} onOpenImage={onOpenImage} canClosePoll={mine} />
 
           <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-secondary">
             {m.pinned && <Pin className="h-3 w-3 text-accent" />}
@@ -267,11 +269,26 @@ function BubbleAction({
 function MessageContent({
   message: m,
   onOpenImage,
+  canClosePoll,
 }: {
   message: ChatMessage;
   onOpenImage: (attachment: ChatAttachment) => void;
+  canClosePoll?: boolean;
 }) {
   const locale = useSessionStore((s) => s.locale);
+  if (m.poll) {
+    return (
+      <PollCard
+        messageId={m.id}
+        conversationId={m.conversationId}
+        poll={m.poll}
+        canClose={Boolean(canClosePoll)}
+      />
+    );
+  }
+  if (m.checklist) {
+    return <ChecklistCard messageId={m.id} conversationId={m.conversationId} checklist={m.checklist} />;
+  }
   if (m.type === "IMAGE" || m.attachments.some((a) => a.kind === "IMAGE")) {
     const images = m.attachments.filter((a) => a.kind === "IMAGE");
     return (
@@ -296,7 +313,7 @@ function MessageContent({
             />
           </button>
         ))}
-        {m.content && <p className="whitespace-pre-wrap break-words">{m.content}</p>}
+        {m.content && <RichText text={m.content} entities={m.entities} />}
       </div>
     );
   }
@@ -332,32 +349,12 @@ function MessageContent({
             </span>
           </a>
         ))}
-        {m.content && <p className="whitespace-pre-wrap break-words">{m.content}</p>}
+        {m.content && <RichText text={m.content} entities={m.entities} />}
       </div>
     );
   }
 
-  if (m.type === "CODE" || /```/.test(m.content)) {
-    return <CodeBlock content={m.content} />;
-  }
-
-  // Plain text with newline preservation; no raw HTML rendering (XSS-safe).
-  return <p className="whitespace-pre-wrap break-words">{m.content}</p>;
-}
-
-function CodeBlock({ content }: { content: string }) {
-  const parts = content.split(/```(?:\w+)?\n?/);
-  return (
-    <div className="space-y-1">
-      {parts.map((p, i) =>
-        i % 2 === 1 ? (
-          <pre key={i} className="overflow-x-auto rounded-lg bg-tertiary p-2 text-xs">
-            <code>{p}</code>
-          </pre>
-        ) : (
-          <p key={i} className="whitespace-pre-wrap break-words">{p}</p>
-        )
-      )}
-    </div>
-  );
+  // Rich text is persisted as plain text + safe entities; rendered via React
+  // nodes only (no dangerouslySetInnerHTML), so raw HTML stays inert text.
+  return <RichText text={m.content} entities={m.entities} className="text-sm" />;
 }
