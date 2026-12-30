@@ -5,6 +5,7 @@ import { api, uploadWithProgress } from "@/lib/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getWs } from "@/hooks/use-ws";
 import { useWsEvents } from "@/hooks/use-ws";
+import type { MessageEntity } from "@/shared/text/rich-text";
 
 // ---------------------------------------------------------------------------
 // Types (mirror the serialized API payloads)
@@ -49,12 +50,51 @@ export type ChatAttachment = {
   duration: number | null;
 };
 
+export interface ChatPollOption {
+  id: string;
+  text: string;
+  orderIdx: number;
+  votes: number;
+  isCorrect?: boolean;
+}
+
+export interface ChatPoll {
+  id: string;
+  kind: "POLL" | "QUIZ";
+  question: string;
+  anonymous: boolean;
+  allowMultiple: boolean;
+  closed: boolean;
+  closedAt: string | null;
+  totalVotes: number;
+  myVotes: string[];
+  options: ChatPollOption[];
+}
+
+export interface ChatChecklistItem {
+  id: string;
+  text: string;
+  orderIdx: number;
+  done: boolean;
+  doneById: string | null;
+  doneAt: string | null;
+}
+
+export interface ChatChecklist {
+  id: string;
+  title: string;
+  items: ChatChecklistItem[];
+}
+
 export interface ChatMessage {
   id: string;
   seq: number;
   conversationId: string;
   type: string;
   content: string;
+  entities: MessageEntity[];
+  poll: ChatPoll | null;
+  checklist: ChatChecklist | null;
   replyToId: string | null;
   forwardFromId: string | null;
   payload: unknown;
@@ -174,7 +214,7 @@ export function useMessages(conversationId: string | null) {
     const eventConv = event["conversationId"] as string | undefined;
     // Conversation list (ordering, previews, unread badges) is global: any
     // message event in any conversation can change it.
-    if (type === "message:new" || type === "message:updated" || type === "message:deleted" || type === "message:reactions") {
+    if (type === "message:new" || type === "message:updated" || type === "message:deleted" || type === "message:reactions" || type === "poll:updated" || type === "checklist:updated") {
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     }
     if (!conversationId) return;
@@ -188,6 +228,24 @@ export function useMessages(conversationId: string | null) {
     }
     if ((type === "message:updated" || type === "message:deleted" || type === "message:reactions") && eventConv === conversationId) {
       queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });
+    }
+    if ((type === "poll:updated" || type === "checklist:updated") && eventConv === conversationId) {
+      const targetId = event["messageId"] as string;
+      queryClient.setQueryData<MessagesPage>(["messages", conversationId], (old) => {
+        if (!old) return old;
+        return {
+          ...old,
+          messages: old.messages.map((msg) => {
+            if (msg.id !== targetId) return msg;
+            if (type === "poll:updated") {
+              const incoming = event["poll"] as ChatPoll;
+              // Broadcast payloads never carry viewer-specific votes; keep ours.
+              return { ...msg, poll: { ...incoming, myVotes: msg.poll?.myVotes ?? [] } };
+            }
+            return { ...msg, checklist: event["checklist"] as ChatChecklist };
+          }),
+        };
+      });
     }
     if (type === "receipts" && eventConv === conversationId) {
       queryClient.invalidateQueries({ queryKey: ["messages", conversationId] });

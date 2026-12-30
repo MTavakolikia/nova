@@ -366,9 +366,11 @@ nova/
 - Private conversations, groups (roles/permissions, invite links with expiry + usage limits, slow mode), broadcast channels (subscriber roles, view counts)
 - Real-time delivery over WebSocket: presence, typing, delivered/read receipts, multi-device fan-out, reconnect with exponential backoff + jitter, heartbeats
 - Message lifecycle: `pending → sent → delivered → read`, edit with history, delete-for-everyone, reply, forward, pin, reactions, drafts, scheduled messages; optimistic send with retry/dismiss rollback
+- Rich text: Markdown-like composer formatting (`**bold**`, `*italic*`, `__underline__`, `~~strike~~`, `||spoiler||`, inline/fenced code, `[label](https://…)` and bare URLs) parsed server-side into plain text + safe `entitiesJson`; rendered as React nodes only (no raw HTML), with allowlisted link protocols
+- Structured messages: polls (single/multiple choice, anonymous), quizzes with hidden/locked answers, and collaborative checklists — PostgreSQL-backed with composer dialogs, live cards, vote/close/toggle APIs, WS `poll:updated`/`checklist:updated`, and integration/E2E coverage
 - Multi-select bulk delete/forward with bounded batches; chat folders (max 20 per user), pin/archive/mute, pinned-first sorting
 - Attachments: images, audio, documents and other allowlisted files; XHR upload progress/cancel/retry; image lightbox with zoom/download; magic-byte validation, server-derived MIME types, 50 MB cap, malware-scan pipeline boundary
-- Cursor pagination (50 messages/page) with load-older scroll anchoring and per-chat scroll restoration; global + in-conversation search; unread counters
+- Cursor pagination (50 messages/page) with load-older scroll anchoring and per-chat scroll restoration; global + in-conversation search (PostgreSQL ILIKE with `pg_trgm` indexes); unread counters
 
 **AI assistant platform**
 - Streaming chat across a provider-agnostic adapter layer (built-in managed provider works with no key; OpenAI / OpenRouter / Gemini / Anthropic supported)
@@ -381,8 +383,11 @@ nova/
 **Privacy & UX**
 - Privacy controls (last-seen, photo visibility, read receipts), blocking, reporting, in-app notifications
 - Truthful bilingual public landing page with embedded login and product preview
-- Dark/light/system themes with design tokens, English + Persian with full RTL/LTR support, locale-aware formatting
+- Design system tokens (colors, surfaces, typography, spacing, radii, elevation, motion, z-index, breakpoints, variants) exposed as CSS variables; light/dark/system themes, custom accent, density, font size, chat backgrounds and per-conversation appearance overrides
+- Centralized motion engine (`src/shared/motion/`) with Full / Balanced (default unless OS reduced motion) / Minimal / No Animations / Follow System modes, independent category overrides for messaging, navigation, interface, decorative, media and AI, 52 per-feature overrides, OS reduced-motion override, hidden-tab pause, and immediate apply with local + server persistence; configured from **Settings → Appearance → Animations**
+- English + Persian with full RTL/LTR support, locale-aware formatting
 - Responsive desktop/mobile three-panel workspace with mobile chat switching, keyboard navigation, skip link, accessible modal focus handling, reduced-motion support, and ARIA labeling
+- Honest parity matrix at [`docs/telegram-feature-parity.md`](docs/telegram-feature-parity.md) with per-feature status, gaps, architecture dimensions and priorities; documentation screenshots under `docs/screenshots/`
 
 **Super admin**
 - Env-provisioned super admin bootstrap with Argon2id hashing and production fail-fast checks
@@ -474,7 +479,9 @@ The Playwright suite lives in `tests/e2e/` and runs against the production build
 - an in-process SMTP sink capturing verification, password-reset, and invite emails to `.e2e-tmp/emails.jsonl`;
 - a mock OpenAI-compatible streaming upstream so AI streaming and stop-generation are tested without external credentials or network calls.
 
-Coverage spans auth/2FA/password reset, messaging lifecycle (attachments, drafts, scheduling, search, archive, members, invites, reports), real-time presence/typing/receipts/WebSocket authorization, invite joins, settings/data export/account deletion, AI streaming/consent/history controls, Persian RTL/localization, themes, mobile layout, and dedicated specs for the truthful landing page, chat folders, multi-select bulk delete, image lightbox, and contextual AI previews without implicit sending. Run a single spec with `node scripts/run.mjs npx playwright test tests/e2e/auth.spec.ts`.
+Coverage spans auth/2FA/password reset, messaging lifecycle (attachments, drafts, scheduling, search, archive, members, invites, reports), real-time presence/typing/receipts/WebSocket authorization, invite joins, settings/data export/account deletion, AI streaming/consent/history controls, Persian RTL/localization, themes, mobile layout, centralized motion/appearance controls (global modes, category + per-feature overrides, reduced-motion live override, hidden-tab pause, persistence/reset), rich-text rendering/XSS safety, polls/quizzes/closing, collaborative checklists, and a deterministic documentation screenshot capture (`tests/e2e/screenshots.spec.ts`). Run a single spec with `node scripts/run.mjs npx playwright test tests/e2e/auth.spec.ts`.
+
+Current recorded results: **Vitest 15 files / 155 tests passing**; **Playwright 13 specs / 54 tests passing** against the production build and isolated PostgreSQL E2E database. See `docs/implementation-status.md` for exact command outputs, caveats, and limitations.
 
 ---
 
@@ -528,3 +535,5 @@ flowchart TB
 | [docs/postgresql-migration.md](docs/postgresql-migration.md) | PostgreSQL-only schema/index/query design, fail-fast env, legacy SQLite data migration record, benchmarks |
 | [docs/database-backup-recovery.md](docs/database-backup-recovery.md) | `pg_dump`/`pg_restore` backups, encryption, retention, restore tests, off-site storage |
 | [docs/limitations.md](docs/limitations.md) | Known limitations and unimplemented areas, stated honestly |
+| [docs/telegram-feature-parity.md](docs/telegram-feature-parity.md) | Feature-by-feature Telegram parity matrix with status, gaps, DB/API/WS/UI/security/perf/tests/priority/dependencies and research-source limitation |
+| [docs/screenshots/](docs/screenshots/) | Deterministic documentation screenshots (landing desktop/mobile, structured messages workspace, appearance/motion settings) |

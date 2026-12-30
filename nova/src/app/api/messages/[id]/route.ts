@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { withApi } from "@/server/security/api";
 import { audit } from "@/server/audit";
-import { editMessage, deleteMessage, toggleReaction, pinMessage, forwardMessages, editMessageSchema } from "@/server/services/messages";
+import {
+  editMessage, deleteMessage, toggleReaction, pinMessage, forwardMessages, editMessageSchema,
+  votePoll, closePoll, toggleChecklistItem, voteSchema, checklistToggleSchema,
+} from "@/server/services/messages";
 
 
 const patchSchema = z.object({ content: z.string().max(20000) });
@@ -34,6 +37,9 @@ const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("react"), emoji: z.string().min(1).max(16) }),
   z.object({ action: z.literal("pin"), pinned: z.boolean() }),
   z.object({ action: z.literal("forward"), targetConversationIds: z.array(z.string().cuid()).min(1).max(10) }),
+  z.object({ action: z.literal("vote") }).merge(voteSchema),
+  z.object({ action: z.literal("closePoll") }),
+  z.object({ action: z.literal("toggleChecklistItem") }).merge(checklistToggleSchema),
 ]);
 
 /** POST /api/messages/:id — react / pin / forward (one authorization point). */
@@ -48,6 +54,18 @@ export const POST = withApi(
     if (input.action === "pin") {
       await pinMessage(id, auth!.userId, input.pinned);
       return NextResponse.json({ ok: true });
+    }
+    if (input.action === "vote") {
+      const poll = await votePoll(id, input.optionId, auth!.userId);
+      return NextResponse.json({ poll });
+    }
+    if (input.action === "closePoll") {
+      const poll = await closePoll(id, auth!.userId);
+      return NextResponse.json({ poll });
+    }
+    if (input.action === "toggleChecklistItem") {
+      const checklist = await toggleChecklistItem(id, input.itemId, auth!.userId, input.done);
+      return NextResponse.json({ checklist });
     }
     const count = await forwardMessages([id], input.targetConversationIds, auth!.userId);
     return NextResponse.json({ forwarded: count });

@@ -33,6 +33,11 @@ trade-offs are recorded in [`architecture-decisions.md`](./architecture-decision
 | Reliability | Correlation IDs, structured HTTP logs, `/api/health/live`, `/api/health/ready`, graceful shutdown | Done |
 | Security | Open-redirect-safe `next` handling, extension-derived upload MIME, migration drift validation, nodemailer 11 upgrade | Done |
 | Discoverability | Root metadata/Open Graph/Twitter, `robots.txt`, `sitemap.xml`, noindex on `/app` | Done |
+| Design & motion system | Centralized tokens (colors, surfaces, typography, spacing, radii, elevation, motion, z-index, breakpoints, variants); light/dark/system, accents, density, font size, chat backgrounds, per-conversation appearance; CSS variables | Done |
+| Motion personalization | Full / Balanced (default unless OS reduced motion) / Minimal / No Animations / Follow System; independent enables/overrides for messaging, navigation, interface, decorative, media and AI; reduced-motion and hidden-tab pause; server sync; Animation Control Center in Settings → Appearance | Done |
+| Rich messaging | Server-parsed safe rich-text entities (bold, italic, underline, strike, spoiler, code/pre, safe links) rendered without raw HTML; composer markup; edit re-parsing | Done |
+| Structured messages | Polls (single/multiple/anonymous), quizzes with locked answers, author/admin close, shared collaborative checklists with progress, PostgreSQL models/migration, `POST /api/messages/:id` actions, WS `poll:updated`/`checklist:updated`, composer dialogs + cards | Done |
+| Evidence | Documentation screenshots (`docs/screenshots/`) captured deterministically; parity matrix (`docs/telegram-feature-parity.md`) with explicit research limitation | Done |
 
 ## Next — highest-value follow-ups
 
@@ -40,9 +45,12 @@ trade-offs are recorded in [`architecture-decisions.md`](./architecture-decision
    messages per page) but the DOM still renders the loaded window. Add
    virtualization with variable-height measurement and preserve the existing
    scroll-anchoring and deep-link contracts.
-2. **Visual-regression baseline.** Add Playwright screenshot tests for landing,
-   workspace, settings, AI panel, Persian RTL, light/dark themes, and mobile
-   breakpoints with deterministic fixtures.
+2. **Visual-regression baseline.** Extend the existing deterministic screenshot
+   capture (`tests/e2e/screenshots.spec.ts`, docs artifacts only) into a
+   platform-stable pixel-baseline suite for landing, workspace, settings, AI
+   panel, Persian RTL, light/dark themes, and mobile breakpoints. Also capture
+   motion performance traces (`requestAnimationFrame`, long tasks) when adding
+   the baseline.
 3. **Automated accessibility and performance gates beyond the landing page.**
    Keep Lighthouse budgets for `/`, add keyboard/focus smoke tests for modals,
    context menus, and the lightbox, and measure INP/LCP on representative
@@ -57,6 +65,12 @@ trade-offs are recorded in [`architecture-decisions.md`](./architecture-decision
    compatibility while upgrading.
 
 ## Later — scale and platform maturity
+
+6. **Structured messaging follow-ups.** Forward polls/checklists with their
+   nested relations, implement delete-for-me with a per-user visibility model,
+   expose search filter controls (sender/type/date) in the client, and add an
+   SSRF-hardened link-preview service. Refresh the Telegram parity matrix from
+   the live required URLs once network access is available.
 
 1. **Horizontal scale-out adapters.** Replace in-process rate limits, WebSocket
    fan-out, and scheduler coordination with documented Redis-backed adapters,

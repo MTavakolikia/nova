@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft, Paperclip, Send, Smile, Bot, Radio, Users, Bookmark, X, Loader2, Clock, Pin,
   MessageSquare, Forward, CheckSquare, Trash2, Sparkles, Download, ZoomIn, ZoomOut,
-  Copy, Check, RotateCcw, FileText, Languages,
+  Copy, Check, RotateCcw, FileText, Languages, BarChart3, ListChecks,
 } from "lucide-react";
 import { api, fileUrl } from "@/lib/api";
 import { Modal } from "@/components/ui/modal";
@@ -18,6 +18,7 @@ import {
 } from "@/hooks/use-app-data";
 import { MessageBubble } from "./message-bubble";
 import { ConversationMenu } from "./conversation-menu";
+import { StructuredComposer, type StructuredKind } from "./structured-composer";
 
 const EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉"];
 
@@ -68,6 +69,7 @@ export function ConversationView({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [forwardIds, setForwardIds] = useState<string[] | null>(null);
+  const [structuredKind, setStructuredKind] = useState<StructuredKind | null>(null);
 
   // Optimistic send queue (failed items stay visible with retry/dismiss)
   const [pending, setPending] = useState<PendingMessage[]>([]);
@@ -275,6 +277,9 @@ export function ConversationView({
       conversationId: convId,
       type: "TEXT",
       content: text,
+      entities: [],
+      poll: null,
+      checklist: null,
       replyToId: reply?.id ?? null,
       forwardFromId: null,
       payload: null,
@@ -848,6 +853,26 @@ export function ConversationView({
                 }}
               />
             </label>
+            <button
+              type="button"
+              onClick={() => setStructuredKind("POLL")}
+              className="rounded-full p-2 text-secondary hover:bg-tertiary"
+              title={t(locale, "createPoll")}
+              aria-label={t(locale, "createPoll")}
+              data-testid="open-poll-composer"
+            >
+              <BarChart3 className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setStructuredKind("CHECKLIST")}
+              className="rounded-full p-2 text-secondary hover:bg-tertiary"
+              title={t(locale, "createChecklist")}
+              aria-label={t(locale, "createChecklist")}
+              data-testid="open-checklist-composer"
+            >
+              <ListChecks className="h-5 w-5" />
+            </button>
             <textarea
               value={draftText}
               rows={1}
@@ -907,6 +932,36 @@ export function ConversationView({
           Broadcast-only channel
         </div>
       )}
+
+      {/* Structured message composer (poll / quiz / checklist) */}
+      <Modal
+        open={structuredKind !== null}
+        onClose={() => setStructuredKind(null)}
+        label={
+          structuredKind === "QUIZ"
+            ? t(locale, "createQuiz")
+            : structuredKind === "CHECKLIST"
+              ? t(locale, "createChecklist")
+              : t(locale, "createPoll")
+        }
+      >
+        {structuredKind && conversationId && (
+          <StructuredComposer
+            conversationId={conversationId}
+            initialKind={structuredKind}
+            onClose={() => setStructuredKind(null)}
+            onSent={(message) => {
+              queryClient.setQueryData<MessagesPage>(["messages", conversationId], (old) => {
+                if (!old) return { messages: [message], hasMore: false };
+                if (old.messages.some((m) => m.id === message.id)) return old;
+                return { ...old, messages: [...old.messages, message] };
+              });
+              setStructuredKind(null);
+              refreshMessages();
+            }}
+          />
+        )}
+      </Modal>
 
       {/* Forward picker */}
       <Modal

@@ -16,7 +16,7 @@ Stated honestly, as required by the project's own engineering rules. Everything 
 
 6. **Malware scanning — structural checks only.** Magic-byte signature validation and extension checks run in-process; the `MALWARE_SCAN_URL` integration posts files to an external scanner and requires a clean verdict, but no scanner ships with the repo.
 
-7. **Message-level rich rendering.** Plain text (with code-block detection) is rendered; bold/italic entity rendering, link previews (untrusted-URL fetching is deliberately absent), stickers, GIFs, polls, location/contact cards have schema support (`type`, `payloadJson`) but no dedicated UI. Links in messages are plain text, not auto-anchored.
+7. **Rich formatting and structured messages — partially complete.** Server-parsed rich text entities (bold, italic, underline, strikethrough, spoiler, inline/fenced code, safe http/https/mailto links auto-linked from Markdown or bare URLs) are persisted in `Message.entitiesJson` and rendered through React nodes with no raw HTML injection. Polls, quizzes and collaborative checklists are implemented end-to-end (PostgreSQL tables, APIs, WS updates, composer and card UI, tests). Still missing: web **link previews** (deliberately no untrusted URL fetching yet — would need an SSRF-hardened metadata fetcher), mention entities, stickers/GIFs, location/venue/live-location cards, and contact cards. Deleting for me is not supported (`400`); forwarding a poll/checklist copies the message but not its nested poll/checklist state. **E2EE secret chats are not implemented.**
 
 8. **Push notifications.** In-app notifications and browser notifications (Notification API, content hidden when enabled) work; Web Push (service worker + VAPID) has schema (`PushSubscription`) but no delivery implementation.
 
@@ -39,3 +39,11 @@ Stated honestly, as required by the project's own engineering rules. Everything 
 - **Custom session auth** instead of Better Auth/Auth.js (rationale in `docs/architecture.md` §8). All requested features (verification, reset, 2FA, rotation, revocation, device management) are implemented.
 - **Prompt asked for "latest stable" Next.js with shadcn/ui;** the shipped UI uses Tailwind + Radix-primitive-style hand-rolled components with shadcn conventions (class-variance-authority utilities were dropped in favor of a smaller `cn()` + CSS variables) to keep the bundle lean and avoid a heavy component scaffold in a single-pass build.
 - **Built-in managed AI provider** ships enabled so the assistant works with zero configuration; disable by not exposing it in the registry if policy requires.
+
+## Additional limitations after the motion and rich-messaging increments
+
+- **Structured messages:** Polls, quizzes and collaborative checklists are implemented and tested, including server-side authorization and WS updates. Forwarding a poll/checklist copies the message row/content but not the nested poll/checklist relations or votes. Scheduled publication includes the structured relations. Delete-for-me remains unsupported.
+- **Motion engine scope:** Animation Control Center modes and category/feature overrides are verified for messaging, navigation, interface, decorative, media and AI categories. Decorative heavier effects are intentionally absent on workspace screens; there are no Magic UI or Lottie dependencies. Measurements are preference/precedence unit tests, computed-style E2E checks and hidden-tab pause checks; no profiler trace was recorded.
+- **Visual regression:** `tests/e2e/screenshots.spec.ts` captures deterministic documentation screenshots under `docs/screenshots/`; it is not a pixel-baseline diff suite.
+- **Telegram parity research:** The required Telegram URLs were unreachable from this environment; the matrix in `docs/telegram-feature-parity.md` states this limitation and relies on documented general knowledge plus repository inspection.
+- **Still missing advanced messenger features:** topics/threads, channel comments, communities UI, stories experience, WebRTC calls/voice chats, bots/mini-apps, Web Push delivery, OAuth, Redis multi-replica adapters and full-text search ranking.

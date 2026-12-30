@@ -7,23 +7,53 @@ import { canPost, messagePermissions, requireMembership, slowModeRemainingMs } f
 import { parseSettings } from "./conversations";
 import { visibleAvatarMap } from "@/server/security/privacy";
 import { jsonInput, parseJsonObject } from "@/server/json";
+import { parseRichText, sanitizeMessageEntities, type MessageEntity } from "@/shared/text/rich-text";
 
 // ---------------------------------------------------------------------------
 // Validation
 // ---------------------------------------------------------------------------
 
 export const MESSAGE_TYPES = [
-  "TEXT", "IMAGE", "VIDEO", "VOICE", "AUDIO", "DOCUMENT", "SYSTEM", "POLL", "CONTACT", "LOCATION", "CODE",
+  "TEXT", "IMAGE", "VIDEO", "VOICE", "AUDIO", "DOCUMENT", "SYSTEM", "POLL", "QUIZ", "CHECKLIST",
+  "CONTACT", "LOCATION", "CODE",
 ] as const;
+
+export const pollInputSchema = z
+  .object({
+    question: z.string().trim().min(1).max(300),
+    options: z.array(z.string().trim().min(1).max(100)).min(2).max(10),
+    anonymous: z.boolean().default(true),
+    allowMultiple: z.boolean().default(false),
+    quiz: z.boolean().default(false),
+    correctIndex: z.number().int().min(0).max(9).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.quiz && value.correctIndex === undefined) {
+      ctx.addIssue({ code: "custom", message: "Quiz requires a correct option" });
+    }
+    if (value.quiz && value.correctIndex !== undefined && value.correctIndex >= value.options.length) {
+      ctx.addIssue({ code: "custom", message: "Correct option index is out of range" });
+    }
+  });
+
+export const checklistInputSchema = z.object({
+  title: z.string().trim().max(200).default(""),
+  items: z.array(z.string().trim().min(1).max(200)).min(1).max(50),
+});
 
 export const sendMessageSchema = z.object({
   type: z.enum(MESSAGE_TYPES).default("TEXT"),
   content: z.string().max(20000).default(""),
   replyToId: z.string().cuid().optional(),
   payload: z.record(z.string(), z.unknown()).optional(),
+  poll: pollInputSchema.optional(),
+  checklist: checklistInputSchema.optional(),
   attachmentIds: z.array(z.string().cuid()).max(10).default([]),
   scheduledFor: z.coerce.date().optional(),
 });
+
+export const voteSchema = z.object({ optionId: z.string().cuid() });
+export const checklistToggleSchema = z.object({ itemId: z.string().cuid(), done: z.boolean().optional() });
 
 export const editMessageSchema = z.object({ content: z.string().max(20000) });
 
@@ -44,12 +74,51 @@ export const listMessagesQuery = z.object({
 // Message serialization (entities & safe rendering data)
 // ---------------------------------------------------------------------------
 
+export interface SerializedPollOption {
+  id: string;
+  text: string;
+  orderIdx: number;
+  votes: number;
+  isCorrect?: boolean;
+}
+
+export interface SerializedPoll {
+  id: string;
+  kind: "POLL" | "QUIZ";
+  question: string;
+  anonymous: boolean;
+  allowMultiple: boolean;
+  closed: boolean;
+  closedAt: string | null;
+  totalVotes: number;
+  myVotes: string[];
+  options: SerializedPollOption[];
+}
+
+export interface SerializedChecklistItem {
+  id: string;
+  text: string;
+  orderIdx: number;
+  done: boolean;
+  doneById: string | null;
+  doneAt: string | null;
+}
+
+export interface SerializedChecklist {
+  id: string;
+  title: string;
+  items: SerializedChecklistItem[];
+}
+
 export interface SerializedMessage {
   id: string;
   seq: number;
   conversationId: string;
   type: string;
   content: string;
+  entities: MessageEntity[];
+  poll: SerializedPoll | null;
+  checklist: SerializedChecklist | null;
   replyToId: string | null;
   forwardFromId: string | null;
   payload: unknown;
@@ -71,6 +140,7 @@ export interface SerializedMessage {
 
 type DbMessage = {
   id: string; seq: number; conversationId: string; type: string; content: string;
+  entitiesJson: Prisma.JsonValue;
   replyToId: string | null; forwardFromId: string | null; payloadJson: Prisma.JsonValue | null;
   createdAt: Date; editedAt: Date | null; deletedAt: Date | null; viewCount: number;
   pinnedAt?: Date | null;
@@ -79,9 +149,73 @@ type DbMessage = {
   attachments: Array<{ id: string; fileId: string; kind: string; name: string; size: number; mimeType: string; width: number | null; height: number | null; duration: number | null }>;
   reactions: Array<{ emoji: string; userId: string }>;
   replyTo: { id: string; content: string; sender: { displayName: string } | null } | null;
+  poll?: {
+    id: string; kind: string; question: string; anonymous: boolean; allowMultiple: boolean;
+    closedAt: Date | null;
+    options: Array<{ id: string; text: string; orderIdx: number; isCorrect: boolean }>;
+    votes: Array<{ optionId: string; userId: string }>;
+  } | null;
+  checklist?: {
+    id: string; title: string;
+    items: Array<{ id: string; text: string; orderIdx: number; done: boolean; doneById: string | null; doneAt: Date | null }>;
+  } | null;
 };
 
-export function serializeMessage(m: DbMessage, extra?: { state?: SerializedMessage["state"] }): SerializedMessage {
+function serializePoll(m: DbMessage, viewerId?: string): SerializedPoll | null {
+  if (!m.poll || m.deletedAt) return null;
+  const poll = m.poll;
+  const votes = poll.votes ?? [];
+  const voters = new Set(votes.map((v) => v.userId));
+  const myVotes = viewerId ? votes.filter((v) => v.userId === viewerId).map((v) => v.optionId) : [];
+  const isQuiz = poll.kind === "QUIZ";
+  // Quiz answers stay hidden until the viewer has answered or the poll closed.
+  const revealCorrect = !isQuiz || Boolean(poll.closedAt) || myVotes.length > 0;
+  const counts = new Map<string, number>();
+  for (const vote of votes) counts.set(vote.optionId, (counts.get(vote.optionId) ?? 0) + 1);
+  return {
+    id: poll.id,
+    kind: isQuiz ? "QUIZ" : "POLL",
+    question: poll.question,
+    anonymous: poll.anonymous,
+    allowMultiple: poll.allowMultiple,
+    closed: Boolean(poll.closedAt),
+    closedAt: poll.closedAt?.toISOString() ?? null,
+    totalVotes: voters.size,
+    myVotes,
+    options: [...poll.options]
+      .sort((a, b) => a.orderIdx - b.orderIdx)
+      .map((option) => ({
+        id: option.id,
+        text: option.text,
+        orderIdx: option.orderIdx,
+        votes: counts.get(option.id) ?? 0,
+        ...(revealCorrect ? { isCorrect: option.isCorrect } : {}),
+      })),
+  };
+}
+
+function serializeChecklist(m: DbMessage): SerializedChecklist | null {
+  if (!m.checklist || m.deletedAt) return null;
+  return {
+    id: m.checklist.id,
+    title: m.checklist.title,
+    items: [...m.checklist.items]
+      .sort((a, b) => a.orderIdx - b.orderIdx)
+      .map((item) => ({
+        id: item.id,
+        text: item.text,
+        orderIdx: item.orderIdx,
+        done: item.done,
+        doneById: item.doneById,
+        doneAt: item.doneAt?.toISOString() ?? null,
+      })),
+  };
+}
+
+export function serializeMessage(
+  m: DbMessage,
+  extra?: { state?: SerializedMessage["state"]; viewerId?: string }
+): SerializedMessage {
   const reactionMap = new Map<string, { count: number; userIds: string[] }>();
   for (const r of m.reactions) {
     const entry = reactionMap.get(r.emoji) ?? { count: 0, userIds: [] };
@@ -95,6 +229,9 @@ export function serializeMessage(m: DbMessage, extra?: { state?: SerializedMessa
     conversationId: m.conversationId,
     type: m.deletedAt ? "SYSTEM" : m.type,
     content: m.deletedAt ? "" : m.content,
+    entities: m.deletedAt ? [] : sanitizeMessageEntities(m.entitiesJson, m.content.length),
+    poll: serializePoll(m, extra?.viewerId),
+    checklist: serializeChecklist(m),
     replyToId: m.replyToId,
     forwardFromId: m.forwardFromId,
     payload: m.payloadJson ?? null,
@@ -157,6 +294,8 @@ export async function listMessages(
       attachments: true,
       reactions: { select: { emoji: true, userId: true } },
       replyTo: { select: { id: true, content: true, sender: { select: { displayName: true } } } },
+      poll: { include: { options: true, votes: true } },
+      checklist: { include: { items: true } },
     },
   });
   const hasMore = rows.length > query.limit;
@@ -173,7 +312,7 @@ export async function listMessages(
     const safeRow = row.sender
       ? { ...row, sender: { ...row.sender, avatarFileId: avatarMap.get(row.sender.id) ?? null } }
       : row;
-    messages.push(serializeMessage(safeRow as unknown as DbMessage, { state }));
+    messages.push(serializeMessage(safeRow as unknown as DbMessage, { state, viewerId: userId }));
   }
   void m;
   return { messages: query.after ? messages : messages.reverse(), hasMore };
@@ -242,6 +381,28 @@ export async function sendMessage(
   // bounded retry so concurrent writers never collide on the unique seq.
   // A schedule time in the past publishes immediately.
   const scheduled = Boolean(input.scheduledFor && input.scheduledFor.getTime() > Date.now());
+  // Rich structured message types must carry their matching definition and
+  // cannot smuggle mismatched payloads across types.
+  const isPollType = input.type === "POLL" || input.type === "QUIZ";
+  if (isPollType && !input.poll) throw new ApiError(400, "bad_request", "Poll definition is required");
+  if (input.type === "CHECKLIST" && !input.checklist) {
+    throw new ApiError(400, "bad_request", "Checklist definition is required");
+  }
+  if (!isPollType && input.poll) throw new ApiError(400, "bad_request", "Poll definition only allowed for polls/quizzes");
+  if (input.type !== "CHECKLIST" && input.checklist) {
+    throw new ApiError(400, "bad_request", "Checklist definition only allowed for checklists");
+  }
+  if (input.poll?.quiz && input.type !== "QUIZ") {
+    throw new ApiError(400, "bad_request", "Quiz polls must use type QUIZ");
+  }
+  if (input.poll && !input.poll.quiz && input.type === "QUIZ") {
+    throw new ApiError(400, "bad_request", "QUIZ messages require quiz: true");
+  }
+  // Formatting is parsed server-side into plain text + safe entities (never
+  // trusting client-supplied entity offsets).
+  const rich = parseRichText(input.content);
+  const poll = input.poll;
+  const checklist = input.checklist;
   const message = await allocateSeqAndCreate((tx, seq) =>
     tx.message.create({
       data: {
@@ -249,11 +410,43 @@ export async function sendMessage(
         senderId: userId,
         seq,
         type: input.type,
-        content: input.content,
+        content: rich.text,
+        entitiesJson: jsonInput(rich.entities),
         payloadJson: input.payload ? jsonInput(input.payload) : undefined,
         replyToId: input.replyToId,
         scheduledFor: input.scheduledFor ?? null,
         publishedAt: scheduled ? null : new Date(),
+        ...(poll
+          ? {
+              poll: {
+                create: {
+                  kind: poll.quiz ? "QUIZ" : "POLL",
+                  question: poll.question,
+                  anonymous: poll.anonymous,
+                  allowMultiple: poll.allowMultiple,
+                  options: {
+                    create: poll.options.map((text, orderIdx) => ({
+                      text,
+                      orderIdx,
+                      isCorrect: poll.quiz && poll.correctIndex === orderIdx,
+                    })),
+                  },
+                },
+              },
+            }
+          : {}),
+        ...(checklist
+          ? {
+              checklist: {
+                create: {
+                  title: checklist.title,
+                  items: {
+                    create: checklist.items.map((text, orderIdx) => ({ text, orderIdx })),
+                  },
+                },
+              },
+            }
+          : {}),
         ...(attachmentFiles.length > 0
           ? {
               attachments: {
@@ -286,9 +479,9 @@ export async function sendMessage(
     });
   }
 
-  const serialized = serializeMessage(message as unknown as DbMessage, { state: "sent" });
+  const serialized = serializeMessage(message as unknown as DbMessage, { state: "sent", viewerId: userId });
 
-  // Real-time fan-out to all member devices (except sender's other tabs see it too)
+  // Real-time fan-out to all member devices (sender's other tabs also receive it)
   const hub = getHub();
   if (hub && !scheduled) {
     await hub.publishToMembers(conversationId, {
@@ -343,6 +536,8 @@ const messageInclude = {
   attachments: true,
   reactions: { select: { emoji: true, userId: true } },
   replyTo: { select: { id: true, content: true, sender: { select: { displayName: true } } } },
+  poll: { include: { options: true, votes: true } },
+  checklist: { include: { items: true } },
 } as const;
 
 function kindFromMime(mime: string): string {
@@ -421,15 +616,16 @@ export async function editMessage(messageId: string, userId: string, content: st
   const perms = messagePermissions(m, userId, { senderId: msg.senderId });
   if (!perms.edit) throw new ApiError(403, "forbidden", "Only the sender can edit a message");
 
+  const rich = parseRichText(content);
   const prev = await prisma.message.update({
     where: { id: messageId },
-    data: { content, editedAt: new Date() },
+    data: { content: rich.text, entitiesJson: jsonInput(rich.entities), editedAt: new Date() },
     include: messageInclude,
   });
   await prisma.messageEdit.create({
-    data: { messageId, editorId: userId, prevContent: msg.content, newContent: content },
+    data: { messageId, editorId: userId, prevContent: msg.content, newContent: rich.text },
   });
-  const serialized = serializeMessage(prev as unknown as DbMessage);
+  const serialized = serializeMessage(prev as unknown as DbMessage, { viewerId: userId });
   const hub = getHub();
   hub?.publishToMembers(msg.conversationId, { type: "message:updated", message: serialized, conversationId: msg.conversationId });
   return serialized;
@@ -557,6 +753,7 @@ export async function forwardMessages(messageIds: string[], targetConversationId
             seq,
             type: src.type,
             content: src.content,
+            entitiesJson: src.entitiesJson as Prisma.InputJsonValue,
             payloadJson: src.payloadJson === null ? Prisma.DbNull : (src.payloadJson as Prisma.InputJsonValue),
             forwardFromId: src.id,
             publishedAt: now,
@@ -588,7 +785,7 @@ export async function forwardMessages(messageIds: string[], targetConversationId
         where: { conversationId: target, userId },
         data: { lastReadSeq: created.seq },
       });
-      const serialized = serializeMessage(created as unknown as DbMessage, { state: "sent" });
+      const serialized = serializeMessage(created as unknown as DbMessage, { state: "sent", viewerId: userId });
       const hub = getHub();
       hub?.publishToMembers(target, {
         type: "message:new",
@@ -629,7 +826,7 @@ export async function publishScheduledMessages(): Promise<number> {
     const full = await prisma.message.findUnique({ where: { id: msg.id }, include: messageInclude });
     if (full) {
       const hub = getHub();
-      const serialized = serializeMessage(full as unknown as DbMessage, { state: "sent" });
+      const serialized = serializeMessage(full as unknown as DbMessage, { state: "sent", viewerId: full.senderId ?? undefined });
       hub?.publishToMembers(msg.conversationId, { type: "message:new", message: serialized, conversationId: msg.conversationId });
     }
     await createNotifications(msg.conversationId, msg.id).catch((err) => {
@@ -638,6 +835,141 @@ export async function publishScheduledMessages(): Promise<number> {
     count++;
   }
   return count;
+}
+
+// ---------------------------------------------------------------------------
+// Polls, quizzes and collaborative checklists
+// ---------------------------------------------------------------------------
+
+async function loadStructuredMessage(messageId: string, userId: string): Promise<{ conversationId: string; message: SerializedMessage }> {
+  const full = await prisma.message.findUnique({ where: { id: messageId }, include: messageInclude });
+  if (!full || full.deletedAt) throw new ApiError(404, "not_found", "Message not found");
+  if (full.scheduledFor && !full.publishedAt && full.senderId !== userId) {
+    throw new ApiError(404, "not_found", "Message not found");
+  }
+  return {
+    conversationId: full.conversationId,
+    message: serializeMessage(full as unknown as DbMessage, { viewerId: userId }),
+  };
+}
+
+export async function votePoll(messageId: string, optionId: string, userId: string): Promise<SerializedPoll> {
+  const msg = await prisma.message.findUnique({
+    where: { id: messageId },
+    select: {
+      id: true, conversationId: true, senderId: true, deletedAt: true, scheduledFor: true, publishedAt: true,
+      poll: { select: { id: true, kind: true, closedAt: true, allowMultiple: true, options: { select: { id: true } } } },
+    },
+  });
+  if (!msg || msg.deletedAt) throw new ApiError(404, "not_found", "Message not found");
+  await requireMembership(msg.conversationId, userId);
+  if (msg.scheduledFor && !msg.publishedAt && msg.senderId !== userId) {
+    throw new ApiError(404, "not_found", "Message not found");
+  }
+  const poll = msg.poll;
+  if (!poll) throw new ApiError(400, "bad_request", "Message is not a poll");
+  if (poll.closedAt) throw new ApiError(409, "poll_closed", "This poll is closed");
+  if (!poll.options.some((o) => o.id === optionId)) {
+    throw new ApiError(400, "bad_request", "Option does not belong to this poll");
+  }
+  const isQuiz = poll.kind === "QUIZ";
+
+  await prisma.$transaction(async (tx) => {
+    if (isQuiz) {
+      const existing = await tx.pollVote.findFirst({ where: { pollId: poll.id, userId } });
+      if (existing) throw new ApiError(409, "already_voted", "You have already answered this quiz");
+      await tx.pollVote.create({ data: { pollId: poll.id, optionId, userId } });
+      return;
+    }
+    const existing = await tx.pollVote.findUnique({
+      where: { pollId_optionId_userId: { pollId: poll.id, optionId, userId } },
+    });
+    if (existing) {
+      // Toggling the same option removes the vote; single-choice polls switch
+      // to the newly selected option.
+      await tx.pollVote.delete({ where: { id: existing.id } });
+      return;
+    }
+    if (!poll.allowMultiple) {
+      await tx.pollVote.deleteMany({ where: { pollId: poll.id, userId } });
+    }
+    await tx.pollVote.create({ data: { pollId: poll.id, optionId, userId } });
+  });
+
+  const { conversationId, message } = await loadStructuredMessage(messageId, userId);
+  const result = message.poll!;
+  const hub = getHub();
+  hub?.publishToMembers(conversationId, {
+    type: "poll:updated",
+    messageId,
+    conversationId,
+    poll: { ...result, myVotes: [] },
+  });
+  return result;
+}
+
+export async function closePoll(messageId: string, userId: string): Promise<SerializedPoll> {
+  const msg = await prisma.message.findUnique({
+    where: { id: messageId },
+    select: { id: true, conversationId: true, senderId: true, deletedAt: true, poll: { select: { id: true, closedAt: true } } },
+  });
+  if (!msg || msg.deletedAt) throw new ApiError(404, "not_found", "Message not found");
+  const member = await requireMembership(msg.conversationId, userId);
+  if (!msg.poll) throw new ApiError(400, "bad_request", "Message is not a poll");
+  const canClose = msg.senderId === userId || member.role === "OWNER" || member.role === "ADMIN";
+  if (!canClose) throw new ApiError(403, "forbidden", "Only the author or an admin can close this poll");
+  if (!msg.poll.closedAt) {
+    await prisma.poll.update({ where: { id: msg.poll.id }, data: { closedAt: new Date() } });
+  }
+  const { conversationId, message } = await loadStructuredMessage(messageId, userId);
+  const result = message.poll!;
+  const hub = getHub();
+  hub?.publishToMembers(conversationId, {
+    type: "poll:updated",
+    messageId,
+    conversationId,
+    poll: { ...result, myVotes: [] },
+  });
+  return result;
+}
+
+export async function toggleChecklistItem(
+  messageId: string,
+  itemId: string,
+  userId: string,
+  done?: boolean
+): Promise<SerializedChecklist> {
+  const msg = await prisma.message.findUnique({
+    where: { id: messageId },
+    select: {
+      id: true, conversationId: true, senderId: true, deletedAt: true, scheduledFor: true, publishedAt: true,
+      checklist: { select: { id: true, items: { select: { id: true, done: true } } } },
+    },
+  });
+  if (!msg || msg.deletedAt) throw new ApiError(404, "not_found", "Message not found");
+  await requireMembership(msg.conversationId, userId);
+  if (msg.scheduledFor && !msg.publishedAt && msg.senderId !== userId) {
+    throw new ApiError(404, "not_found", "Message not found");
+  }
+  const checklist = msg.checklist;
+  if (!checklist) throw new ApiError(400, "bad_request", "Message is not a checklist");
+  const item = checklist.items.find((i) => i.id === itemId);
+  if (!item) throw new ApiError(404, "not_found", "Checklist item not found");
+  const next = done ?? !item.done;
+  await prisma.checklistItem.update({
+    where: { id: itemId },
+    data: { done: next, doneById: next ? userId : null, doneAt: next ? new Date() : null },
+  });
+  const { conversationId, message } = await loadStructuredMessage(messageId, userId);
+  const result = message.checklist!;
+  const hub = getHub();
+  hub?.publishToMembers(conversationId, {
+    type: "checklist:updated",
+    messageId,
+    conversationId,
+    checklist: result,
+  });
+  return result;
 }
 
 // ---------------------------------------------------------------------------
