@@ -108,6 +108,7 @@ export interface ChatMessage {
   state: "sent" | "delivered" | "read" | "failed";
   pinned?: boolean;
   scheduledFor?: string | null;
+  silent?: boolean;
 }
 
 export interface ConversationDetail {

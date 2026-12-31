@@ -435,3 +435,288 @@ html[data-motion-enabled="false"] *::after {
   transition-duration: 0.01ms !important;
   scroll-behavior: auto !important;
 }
+
+/* ---------------------------------------------------------------------------
+   UX overhaul additions: safe areas, dynamic viewport, responsive sheets,
+   touch targets and responsive breakpoints aligned with src/shared/design/tokens.ts
+   --------------------------------------------------------------------------- */
+:root {
+  --app-height: 100dvh;
+  --z-tooltip: 90;
+  --z-popover: 70;
+  --z-toast: 80;
+  --z-sheet: 65;
+  --touch-target: 2.75rem;
+}
+
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.workspace-shell {
+  height: 100dvh;
+  height: var(--app-height, 100dvh);
+}
+
+.sr-only-focusable:focus {
+  position: fixed;
+  inset-inline-start: 0.75rem;
+  top: 0.75rem;
+  z-index: var(--z-tooltip);
+  width: auto;
+  height: auto;
+  padding: 0.5rem 0.75rem;
+  overflow: visible;
+  clip: auto;
+  white-space: normal;
+  border-radius: 0.75rem;
+  background: var(--accent);
+  color: #fff;
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.safe-x {
+  padding-inline-start: env(safe-area-inset-left, 0px);
+  padding-inline-end: env(safe-area-inset-right, 0px);
+}
+.composer-shell {
+  padding-bottom: calc(0.625rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Minimum touch target used by mobile navigation and icon buttons. */
+.tap-target {
+  min-width: var(--touch-target);
+  min-height: var(--touch-target);
+}
+
+/* Mobile bottom navigation */
+.mobile-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Overlay sheets and popovers — all animation is gated by the centralized
+   motion attributes on <html> (motion category "navigation"/"interface"). */
+@keyframes nova-sheet-up {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes nova-sheet-down {
+  from { opacity: 0; transform: translateY(-10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes nova-popover-in {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+html[data-motion-navigation="on"] .motion-sheet-panel {
+  animation: nova-sheet-up var(--motion-base, 200ms) var(--motion-ease-out, ease-out) both;
+}
+html[data-motion-navigation="on"] .motion-sheet-backdrop,
+html[data-motion-navigation="on"] .motion-modal-backdrop {
+  animation: nova-modal-backdrop var(--motion-fast, 120ms) ease-out both;
+}
+html[data-motion-interface="on"] .motion-popover-panel {
+  animation: nova-popover-in var(--motion-fast, 120ms) var(--motion-ease-out, ease-out) both;
+}
+html[data-motion-interface="on"] .motion-pwa-popup {
+  animation: nova-sheet-up var(--motion-slow, 320ms) var(--motion-ease-out, ease-out) both;
+}
+html[data-motion-enabled="false"] .motion-sheet-panel,
+html[data-motion-enabled="false"] .motion-sheet-backdrop,
+html[data-motion-enabled="false"] .motion-popover-panel,
+html[data-motion-enabled="false"] .motion-pwa-popup {
+  animation: none !important;
+}
+
+/* Consistent button/state primitives bound to tokens. */
+.nova-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border-radius: 0.75rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25;
+  padding: 0.5rem 0.875rem;
+  transition: background-color var(--motion-fast, 120ms) ease, opacity var(--motion-fast, 120ms) ease, color var(--motion-fast, 120ms) ease, box-shadow var(--motion-fast, 120ms) ease;
+  min-height: 2.25rem;
+}
+.nova-btn:disabled,
+.nova-btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.nova-btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+.nova-btn-primary:hover:not(:disabled) { filter: brightness(1.05); }
+.nova-btn-primary:active:not(:disabled) { filter: brightness(0.95); }
+.nova-btn-secondary {
+  background: var(--bg-secondary);
+  color: var(--fg);
+  border: 1px solid var(--border);
+}
+.nova-btn-secondary:hover:not(:disabled) { background: var(--bg-tertiary); }
+.nova-btn-ghost {
+  background: transparent;
+  color: var(--fg-secondary);
+}
+.nova-btn-ghost:hover:not(:disabled) { background: var(--bg-tertiary); color: var(--fg); }
+.nova-btn-danger {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.nova-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 20%, transparent); }
+.nova-btn-outline {
+  background: transparent;
+  color: var(--fg);
+  border: 1px solid var(--border);
+}
+.nova-btn-outline:hover:not(:disabled) { background: var(--bg-secondary); }
+.nova-btn-sm { padding: 0.375rem 0.625rem; font-size: 0.8125rem; min-height: 2rem; }
+.nova-btn-lg { padding: 0.625rem 1.125rem; font-size: 0.9375rem; min-height: 2.75rem; }
+
+.nova-input {
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+  color: var(--fg);
+  outline: none;
+}
+.nova-input::placeholder { color: var(--fg-secondary); }
+.nova-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+.nova-input[aria-invalid="true"] { border-color: var(--danger); }
+
+.nova-card {
+  border-radius: 1rem;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.nova-elevated {
+  background: var(--surface-elevated, var(--bg));
+  box-shadow: var(--shadow-lg, var(--shadow-md));
+}
+
+/* Tooltip content must never cause horizontal overflow on small screens. */
+.nova-tooltip {
+  z-index: var(--z-tooltip);
+  max-width: min(20rem, calc(100vw - 1rem));
+  border-radius: 0.5rem;
+  background: #111827;
+  color: #fff;
+  padding: 0.375rem 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  box-shadow: var(--shadow-md);
+}
+
+/* Message actions: desktop hover/focus toolbar, mobile explicit button. */
+@media (hover: none) and (pointer: coarse) {
+  .message-action-bar {
+    display: none !important;
+  }
+}
+.message-row-mobile-actions {
+  min-width: 2rem;
+  min-height: 2rem;
+}
+
+/* Contact / list rows */
+.nova-list-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  border-radius: 0.875rem;
+  padding: 0.625rem 0.75rem;
+  text-align: start;
+  transition: background-color var(--motion-fast, 120ms) ease;
+}
+.nova-list-row:hover { background: var(--bg-secondary); }
+@media (max-width: 767px) {
+  .nova-list-row { padding-top: 0.75rem; padding-bottom: 0.75rem; }
+}
+
+/* Sheet modals on small screens: keep content within dynamic viewport. */
+.nova-sheet-panel {
+  max-height: min(92dvh, calc(var(--app-height, 100dvh) - 0.5rem));
+}
+.nova-modal-panel {
+  max-height: min(92dvh, calc(var(--app-height, 100dvh) - 1rem));
+}
+
+/* Offline / update / install banners */
+.nova-floating-banner {
+  position: fixed;
+  inset-inline: 0;
+  bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+  z-index: var(--z-toast);
+  display: flex;
+  justify-content: center;
+  padding-inline: 0.75rem;
+  pointer-events: none;
+}
+.nova-floating-banner > * { pointer-events: auto; }
+@media (min-width: 768px) {
+  .nova-floating-banner { bottom: calc(1rem + env(safe-area-inset-bottom, 0px)); }
+}
+
+/* Menu surfaces */
+.nova-menu-panel {
+  min-width: 12rem;
+  max-width: min(20rem, calc(100vw - 1rem));
+  max-height: min(70vh, calc(var(--app-height, 100vh) - 4rem));
+  overflow-y: auto;
+  border-radius: 0.875rem;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated, var(--bg));
+  padding: 0.375rem;
+  box-shadow: var(--shadow-lg, var(--shadow-md));
+}
+.nova-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.625rem;
+  border-radius: 0.625rem;
+  padding: 0.5rem 0.625rem;
+  font-size: 0.875rem;
+  text-align: start;
+  color: var(--fg);
+  min-height: 2.25rem;
+}
+.nova-menu-item:hover,
+.nova-menu-item:focus-visible,
+.nova-menu-item[data-active="true"] { background: var(--bg-tertiary); outline: none; }
+.nova-menu-item[disabled] { opacity: 0.45; cursor: not-allowed; }
+.nova-menu-item[data-danger="true"] { color: var(--danger); }
+
+/* Offline HTML parity */
+.nova-push-permission-note {
+  border-radius: 0.75rem;
+  background: var(--bg-secondary);
+  padding: 0.625rem 0.75rem;
+  font-size: 0.75rem;
+  color: var(--fg-secondary);
+  line-height: 1.5;
+}
+
+/* Mobile: full-width sheets and no horizontal overflow inside dialogs. */
+@media (max-width: 767px) {
+  .nova-sheet-panel,
+  .nova-modal-panel {
+    overflow-wrap: anywhere;
+  }
+}

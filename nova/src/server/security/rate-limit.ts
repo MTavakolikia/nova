@@ -38,6 +38,10 @@ export const RATE_LIMITS = {
   search: { limit: 60, windowSec: 60 },
   defaultApi: { limit: 300, windowSec: 60 },
   reaction: { limit: 60, windowSec: 60 },
+  pushSubscribe: { limit: 30, windowSec: 3600 },
+  pushTest: { limit: 5, windowSec: 600 },
+  scheduledMessage: { limit: 60, windowSec: 60 },
+  adminMessage: { limit: 30, windowSec: 3600 },
 } as const satisfies Record<string, RateLimitRule>;
 
 export type RateLimitScope = keyof typeof RATE_LIMITS;

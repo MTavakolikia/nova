@@ -15,7 +15,7 @@ export interface CurrentUser {
   emailVerified: boolean;
   twoFactorEnabled?: boolean;
   privacy?: Record<string, string | boolean>;
-  notifications?: Record<string, boolean>;
+  notifications?: Record<string, boolean | string>;
   preferences?: {
     theme?: "light" | "dark" | "system";
     locale?: Locale;

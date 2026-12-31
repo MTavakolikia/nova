@@ -68,6 +68,8 @@ const envSchema = z
     // Web push
     VAPID_PUBLIC_KEY: z.string().optional().or(z.literal("")),
     VAPID_PRIVATE_KEY: z.string().optional().or(z.literal("")),
+    /** VAPID contact subject: mailto: or https: URL. */
+    VAPID_SUBJECT: z.string().optional().or(z.literal("")),
   })
   .superRefine((env, ctx) => {
     // Database URLs must always be PostgreSQL URLs; SQLite/file URLs are

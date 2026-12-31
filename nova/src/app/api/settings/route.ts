@@ -57,11 +57,24 @@ const privacySchema = z.object({
   phoneNumber: z.enum(["everyone", "contacts", "nobody"]).optional(),
 });
 
+const timeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM (24h)");
 const notifSchema = z.object({
   inAppMessages: z.boolean().optional(),
   inAppSecurity: z.boolean().optional(),
   pushEnabled: z.boolean().optional(),
   previewMessages: z.boolean().optional(),
+  // Web Push category / behaviour preferences (server-enforced on delivery).
+  pushMessages: z.boolean().optional(),
+  pushGroups: z.boolean().optional(),
+  pushChannels: z.boolean().optional(),
+  pushMentions: z.boolean().optional(),
+  pushCalls: z.boolean().optional(),
+  pushSound: z.boolean().optional(),
+  pushPreview: z.boolean().optional(),
+  pushPrivatePreview: z.boolean().optional(),
+  dndEnabled: z.boolean().optional(),
+  dndStart: timeOfDay.optional(),
+  dndEnd: timeOfDay.optional(),
 });
 
 const prefsSchema = z.object({

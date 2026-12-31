@@ -18,6 +18,8 @@ const listQuerySchema = pageQuerySchema.extend({
   q: z.string().trim().max(100).optional(),
   role: z.enum(["USER", "SUPER_ADMIN"]).optional(),
   status: z.enum(["all", "active", "suspended", "deleted"]).default("all"),
+  sort: z.enum(["createdAt", "displayName", "username", "lastActiveAt"]).default("createdAt"),
+  order: z.enum(["asc", "desc"]).default("desc"),
 });
 
 /** GET /api/admin/users — paginated user directory with search/filter. */
@@ -40,15 +42,45 @@ export const GET = withApi(
       ...(q.status === "deleted" ? { deletedAt: { not: null } } : {}),
     };
 
+    // `lastActiveAt` lives on sessions, not User. Resolve the ordered id page
+    // from sessions when requested, then load the full admin projections.
+    let orderedIds: string[] | null = null;
+    if (q.sort === "lastActiveAt") {
+      const sessions = await prisma.session.groupBy({
+        by: ["userId"],
+        where: { userId: { in: (await prisma.user.findMany({ where, select: { id: true } })).map((u) => u.id) } },
+        _max: { lastActiveAt: true },
+      });
+      const dir = q.order === "asc" ? 1 : -1;
+      sessions.sort((a, b) => {
+        const av = a._max.lastActiveAt?.getTime() ?? 0;
+        const bv = b._max.lastActiveAt?.getTime() ?? 0;
+        return (av - bv) * dir;
+      });
+      orderedIds = sessions.map((s) => s.userId);
+    }
+    const orderBy: Prisma.UserOrderByWithRelationInput =
+      q.sort === "lastActiveAt" ? { createdAt: "desc" } : { [q.sort]: q.order };
     const [total, users] = await Promise.all([
       prisma.user.count({ where }),
-      prisma.user.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-        skip: (q.page - 1) * q.limit,
-        take: q.limit,
-        select: ADMIN_USER_SELECT,
-      }),
+      orderedIds
+        ? prisma.user.findMany({
+            where: { ...where, id: { in: orderedIds.slice((q.page - 1) * q.limit, q.page * q.limit) } },
+            select: ADMIN_USER_SELECT,
+          }).then((rows) => {
+            const map = new Map(rows.map((r) => [r.id, r]));
+            return orderedIds!
+              .slice((q.page - 1) * q.limit, q.page * q.limit)
+              .map((id) => map.get(id))
+              .filter((r): r is (typeof rows)[number] => Boolean(r));
+          })
+        : prisma.user.findMany({
+            where,
+            orderBy,
+            skip: (q.page - 1) * q.limit,
+            take: q.limit,
+            select: ADMIN_USER_SELECT,
+          }),
     ]);
 
     const ids = users.map((u) => u.id);

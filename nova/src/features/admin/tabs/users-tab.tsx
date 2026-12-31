@@ -1,8 +1,10 @@
-"use client";
+﻿"use client";
 
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { UserPlus, RefreshCw } from "lucide-react";
+import { UserPlus, RefreshCw, MessageSquare } from "lucide-react";
+import { initialsOf, avatarGradient, cn } from "@/lib/utils";
+import { AdminMessageModal } from "../admin-message-modal";
 import { api } from "@/lib/api";
 import { useSessionStore } from "@/stores/session-store";
 import { useAdminQuery, useDebouncedValue, errorMessage } from "../hooks";
@@ -38,6 +40,7 @@ interface UsersResponse {
 
 type Dialog =
   | { kind: "create" }
+  | { kind: "message"; user: AdminUser }
   | { kind: "edit"; user: AdminUser }
   | { kind: "password"; user: AdminUser }
   | { kind: "suspend"; user: AdminUser }
@@ -49,6 +52,8 @@ export function UsersTab() {
   const [q, setQ] = useState("");
   const [role, setRole] = useState<"" | AdminRole>("");
   const [status, setStatus] = useState<"all" | "active" | "suspended" | "deleted">("all");
+  const [sort, setSort] = useState<"createdAt" | "displayName" | "username" | "lastActiveAt">("createdAt");
+  const [order, setOrder] = useState<"asc" | "desc">("desc");
   const [page, setPage] = useState(1);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -62,8 +67,10 @@ export function UsersTab() {
     params.set("status", status);
     if (debouncedQ.trim()) params.set("q", debouncedQ.trim());
     if (role) params.set("role", role);
+    params.set("sort", sort);
+    params.set("order", order);
     return params.toString();
-  }, [page, status, role, debouncedQ]);
+  }, [page, status, role, debouncedQ, sort, order]);
 
   const { data, isLoading, error: queryError, isFetching, refetch } = useAdminQuery<UsersResponse>(
     ["admin", "users", query],
@@ -160,6 +167,29 @@ export function UsersTab() {
             <option value="suspended">Suspended</option>
             <option value="deleted">Deleted</option>
           </select>
+          <select
+            value={`${sort}:${order}`}
+            onChange={(e) => {
+              const [nextSort, nextOrder] = e.target.value.split(":") as [
+                "createdAt" | "displayName" | "username" | "lastActiveAt",
+                "asc" | "desc",
+              ];
+              setSort(nextSort);
+              setOrder(nextOrder);
+              setPage(1);
+            }}
+            aria-label="Sort users"
+            className={selectClass}
+          >
+            <option value="createdAt:desc">Newest first</option>
+            <option value="createdAt:asc">Oldest first</option>
+            <option value="displayName:asc">Name A–Z</option>
+            <option value="displayName:desc">Name Z–A</option>
+            <option value="username:asc">Username A–Z</option>
+            <option value="username:desc">Username Z–A</option>
+            <option value="lastActiveAt:desc">Recently active</option>
+            <option value="lastActiveAt:asc">Least recently active</option>
+          </select>
         </div>
 
         {isLoading ? (
@@ -185,13 +215,29 @@ export function UsersTab() {
                   return (
                     <tr key={u.id}>
                       <Td>
-                        <div className="min-w-[180px]">
-                          <p className="font-medium text-main">
-                            {u.displayName}
-                            {isSelf && <span className="ms-1 text-[11px] text-secondary">(you)</span>}
-                          </p>
-                          <p className="text-xs text-secondary">@{u.username}</p>
-                          <p className="text-xs text-secondary">{u.email}</p>
+                        <div className="flex min-w-[220px] items-center gap-2.5">
+                          <div
+                            className={cn(
+                              "flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br text-[11px] font-semibold text-white",
+                              avatarGradient(u.id)
+                            )}
+                          >
+                            {u.avatarFileId ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img src={`/api/files/${u.avatarFileId}?inline=1`} alt="" className="h-full w-full object-cover" />
+                            ) : (
+                              initialsOf(u.displayName)
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-main">
+                              {u.displayName}
+                              {isSelf && <span className="ms-1 text-[11px] text-secondary">(you)</span>}
+                            </p>
+                            <p className="truncate text-xs text-secondary">@{u.username}</p>
+                            <p className="truncate text-xs text-secondary">{u.email}</p>
+                            {u.statusText && <p className="truncate text-[11px] text-secondary">“{u.statusText}”</p>}
+                          </div>
                         </div>
                       </Td>
                       <Td>
@@ -253,6 +299,15 @@ export function UsersTab() {
                             </button>
                           ) : (
                             <>
+                              {!isSelf && (
+                                <button
+                                  type="button"
+                                  className={primaryButtonClass}
+                                  onClick={() => setDialog({ kind: "message", user: u })}
+                                >
+                                  <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" /> Send message
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className={secondaryButtonClass}
@@ -354,6 +409,17 @@ export function UsersTab() {
 
       {dialog?.kind === "create" && (
         <UserFormModal mode="create" onClose={() => setDialog(null)} onDone={notify} />
+      )}
+      {dialog?.kind === "message" && (
+        <AdminMessageModal
+          user={dialog.user}
+          onClose={() => setDialog(null)}
+          onDone={(message) => {
+            setFeedback(message);
+            setError(null);
+            void queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
+          }}
+        />
       )}
       {dialog?.kind === "edit" && (
         <UserFormModal mode="edit" user={dialog.user} onClose={() => setDialog(null)} onDone={notify} />

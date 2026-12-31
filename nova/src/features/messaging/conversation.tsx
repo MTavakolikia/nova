@@ -1,14 +1,19 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft, Paperclip, Send, Smile, Bot, Radio, Users, Bookmark, X, Loader2, Clock, Pin,
-  MessageSquare, Forward, CheckSquare, Trash2, Sparkles, Download, ZoomIn, ZoomOut,
-  Copy, Check, RotateCcw, FileText, Languages, BarChart3, ListChecks,
+  MessageSquare, Forward, Sparkles, Download, ZoomIn, ZoomOut,
+  Copy, Check, RotateCcw, FileText, Languages, BarChart3, ListChecks, CalendarClock,
+  MoreHorizontal, BellOff, Search as SearchIcon, Type, ChevronRight,
 } from "lucide-react";
 import { api, fileUrl } from "@/lib/api";
-import { Modal } from "@/components/ui/modal";
+import { Modal, BottomSheet } from "@/components/ui/modal";
+import { IconButton } from "@/components/ui/primitives";
+import { ScheduleMessageModal } from "@/features/scheduled-messages/schedule-message-modal";
+import { ScheduledMessagesSheet } from "@/features/scheduled-messages/scheduled-messages-sheet";
+import { formatScheduleSummary } from "@/features/scheduled-messages/schedule-utils";
 import { useSessionStore, useRealtimeStore } from "@/stores/session-store";
 import { t, formatDay } from "@/lib/i18n";
 import { initialsOf, avatarGradient, cn, truncate } from "@/lib/utils";
@@ -41,6 +46,43 @@ interface AiDialogState {
   preview: string;
 }
 
+
+/** Build an optimistic local message bubble; kept outside the component so render stays pure. */
+function buildTempMessage(
+  convId: string,
+  text: string,
+  reply: ChatMessage | null,
+  sender: ChatMessage["sender"],
+  options: { scheduledIso?: string; silent?: boolean } = {}
+): ChatMessage {
+  const tempId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return {
+    id: tempId,
+    seq: Number.MAX_SAFE_INTEGER,
+    conversationId: convId,
+    type: "TEXT",
+    content: text,
+    entities: [],
+    poll: null,
+    checklist: null,
+    replyToId: reply?.id ?? null,
+    forwardFromId: null,
+    payload: null,
+    createdAt: new Date().toISOString(),
+    editedAt: null,
+    deletedAt: null,
+    sender,
+    attachments: [],
+    reactions: [],
+    replyPreview: reply
+      ? { id: reply.id, senderName: reply.sender?.displayName ?? "", snippet: reply.content.slice(0, 140) }
+      : null,
+    state: "sent",
+    scheduledFor: options.scheduledIso ?? null,
+    silent: options.silent || undefined,
+  };
+}
+
 export function ConversationView({
   conversationId,
   onBack,
@@ -66,6 +108,15 @@ export function ConversationView({
   const [draftText, setDraftText] = useState("");
   const [sending, setSending] = useState(false);
   const [scheduledFor, setScheduledFor] = useState<string>("");
+  const [silent, setSilent] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduledListOpen, setScheduledListOpen] = useState(false);
+  const [composerMoreOpen, setComposerMoreOpen] = useState(false);
+  const [formatHelpOpen, setFormatHelpOpen] = useState(false);
+  const [inChatSearchOpen, setInChatSearchOpen] = useState(false);
+  const [inChatQuery, setInChatQuery] = useState("");
+  const [inChatResults, setInChatResults] = useState<Array<{ id: string; snippet: string; sender: { displayName: string } | null; createdAt: string }>>([]);
+  const [inChatSearching, setInChatSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [forwardIds, setForwardIds] = useState<string[] | null>(null);
@@ -94,6 +145,7 @@ export function ConversationView({
   const [aiError, setAiError] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Scroll restoration / pagination anchor
@@ -149,6 +201,12 @@ export function ConversationView({
     setDraftText("");
     setError(null);
     setScheduledFor("");
+    setSilent(false);
+    setScheduleOpen(false);
+    setComposerMoreOpen(false);
+    setInChatSearchOpen(false);
+    setInChatQuery("");
+    setInChatResults([]);
     setPending([]);
     setSelecting(false);
     setSelectedIds(new Set());
@@ -168,6 +226,50 @@ export function ConversationView({
       cancelled = true;
     };
   }, [conversationId]);
+
+  // In-conversation search (uses the existing global search endpoint scoped to this conversation).
+  useEffect(() => {
+    if (!inChatSearchOpen || !conversationId) return;
+    const q = inChatQuery.trim();
+    if (q.length < 2) {
+      setInChatResults([]);
+      setInChatSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setInChatSearching(true);
+    const timer = window.setTimeout(() => {
+      api
+        .get<{ messages: Array<{ id: string; snippet: string; sender: { displayName: string } | null; createdAt: string }> }>(
+          `/api/search?q=${encodeURIComponent(q)}&conversationId=${conversationId}`
+        )
+        .then((res) => {
+          if (!cancelled) setInChatResults(res.messages ?? []);
+        })
+        .catch(() => {
+          if (!cancelled) setInChatResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setInChatSearching(false);
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [inChatQuery, inChatSearchOpen, conversationId]);
+
+  function jumpToMessage(messageId: string) {
+    const el = document.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else {
+      flash("That message isn't loaded in the current history window.");
+    }
+    setInChatSearchOpen(false);
+    setInChatQuery("");
+    setInChatResults([]);
+  }
 
   const typingSender = useTypingSender(conversationId);
   const [typingActive, setTypingActive] = useState(false);
@@ -269,35 +371,6 @@ export function ConversationView({
     queryClient.invalidateQueries({ queryKey: ["conversations"] });
   }
 
-  function buildTempMessage(convId: string, text: string, reply: ChatMessage | null, scheduledIso?: string): ChatMessage {
-    const tempId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    return {
-      id: tempId,
-      seq: Number.MAX_SAFE_INTEGER,
-      conversationId: convId,
-      type: "TEXT",
-      content: text,
-      entities: [],
-      poll: null,
-      checklist: null,
-      replyToId: reply?.id ?? null,
-      forwardFromId: null,
-      payload: null,
-      createdAt: new Date().toISOString(),
-      editedAt: null,
-      deletedAt: null,
-      sender: user
-        ? { id: user.id, displayName: user.displayName, username: user.username, avatarFileId: user.avatarFileId ?? null }
-        : null,
-      attachments: [],
-      reactions: [],
-      replyPreview: reply
-        ? { id: reply.id, senderName: reply.sender?.displayName ?? "", snippet: reply.content.slice(0, 140) }
-        : null,
-      state: "sent",
-      scheduledFor: scheduledIso ?? null,
-    };
-  }
 
   async function deliverPending(entry: PendingMessage) {
     const convId = entry.message.conversationId;
@@ -330,7 +403,7 @@ export function ConversationView({
     setPending((prev) => prev.filter((p) => p.tempId !== tempId));
   }
 
-  async function send() {
+  async function send(options?: { scheduledIso?: string; fromModal?: boolean }) {
     if (!conversationId || !draftText.trim()) return;
     const text = draftText.trim();
     setError(null);
@@ -357,21 +430,46 @@ export function ConversationView({
     }
 
     const reply = replyTo;
-    const scheduledIso = scheduledFor ? new Date(scheduledFor).toISOString() : undefined;
-    const temp = buildTempMessage(conversationId, text, reply, scheduledIso);
+    let scheduledIso: string | undefined;
+    if (options?.scheduledIso) {
+      scheduledIso = options.scheduledIso;
+    } else if (scheduledFor) {
+      const parsed = new Date(scheduledFor);
+      if (Number.isNaN(parsed.getTime())) {
+        setError("Choose a valid schedule date and time.");
+        return;
+      }
+      scheduledIso = parsed.toISOString();
+    }
+    const silentNow = silent;
+    const temp = buildTempMessage(
+      conversationId,
+      text,
+      reply,
+      user
+        ? { id: user.id, displayName: user.displayName, username: user.username, avatarFileId: user.avatarFileId ?? null }
+        : null,
+      { scheduledIso, silent: silentNow }
+    );
     const payload: Record<string, unknown> = {
       type: "TEXT",
       content: text,
       ...(reply ? { replyToId: reply.id } : {}),
       ...(scheduledIso ? { scheduledFor: scheduledIso } : {}),
+      ...(silentNow ? { silent: true } : {}),
     };
     const entry: PendingMessage = { tempId: temp.id, message: temp, payload, content: text };
     // Optimistic: clear the composer and show the message immediately.
     setDraftText("");
     setReplyTo(null);
     setScheduledFor("");
+    setSilent(false);
     saveDraft("");
     setPending((prev) => [...prev, entry]);
+    if (scheduledIso && options?.fromModal) {
+      setScheduleOpen(false);
+      flash(`Message scheduled for ${formatScheduleSummary(new Date(scheduledIso), locale)}`);
+    }
     void deliverPending(entry);
   }
 
@@ -547,23 +645,39 @@ export function ConversationView({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-app">
-      {/* Header */}
-      <header className="flex items-center gap-3 border-b border-app bg-app/95 px-4 py-2.5">
-        <button type="button" onClick={onBack} className="md:hidden rounded-lg p-1.5 text-secondary hover:bg-tertiary" aria-label="Back">
+      {/* Header: avatar, name, status, search, AI, conversation menu */}
+      <header className="relative flex items-center gap-2 border-b border-app bg-app/95 px-2 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] md:gap-3 md:px-4">
+        <button
+          type="button"
+          onClick={onBack}
+          className="rounded-full p-2 text-secondary transition-colors hover:bg-tertiary hover:text-main md:hidden"
+          aria-label="Back"
+        >
           <ArrowLeft className="h-5 w-5 rtl:rotate-180" />
         </button>
-        <div className={cn("flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-sm font-semibold text-white", avatarGradient(conversationId))}>
-          {conv?.avatarFileId ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={`/api/files/${conv.avatarFileId}?inline=1`} alt="" className="h-full w-full rounded-full object-cover" />
-          ) : conv?.type === "SAVED" ? (
-            <Bookmark className="h-4 w-4" />
-          ) : conv?.type === "GROUP" ? (
-            <Users className="h-4 w-4" />
-          ) : conv?.type === "CHANNEL" ? (
-            <Radio className="h-4 w-4" />
-          ) : (
-            initialsOf(conv?.title ?? otherMember?.user.displayName ?? "?")
+        <div className="relative shrink-0">
+          <div className={cn("flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br text-sm font-semibold text-white", avatarGradient(conversationId))}>
+            {conv?.avatarFileId ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={`/api/files/${conv.avatarFileId}?inline=1`} alt="" className="h-full w-full rounded-full object-cover" />
+            ) : conv?.type === "SAVED" ? (
+              <Bookmark className="h-4 w-4" />
+            ) : conv?.type === "GROUP" ? (
+              <Users className="h-4 w-4" />
+            ) : conv?.type === "CHANNEL" ? (
+              <Radio className="h-4 w-4" />
+            ) : (
+              initialsOf(conv?.title ?? otherMember?.user.displayName ?? "?")
+            )}
+          </div>
+          {conv?.type === "PRIVATE" && otherMember && (
+            <span
+              className={cn(
+                "absolute -bottom-0.5 -end-0.5 h-3 w-3 rounded-full border-2 border-app",
+                isOnline ? "bg-emerald-500" : "bg-tertiary"
+              )}
+              aria-hidden="true"
+            />
           )}
         </div>
         <div className="min-w-0 flex-1">
@@ -582,32 +696,102 @@ export function ConversationView({
                   : ""}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            if (selecting) setSelectedIds(new Set());
-            setSelecting((v) => !v);
-          }}
-          className={cn(
-            "rounded-lg p-2 text-secondary hover:bg-tertiary hover:text-accent",
-            selecting && "bg-accent/10 text-accent"
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              setInChatSearchOpen((v) => !v);
+              setInChatQuery("");
+              setInChatResults([]);
+            }}
+            className={cn(
+              "rounded-full p-2 text-secondary transition-colors hover:bg-tertiary hover:text-main",
+              inChatSearchOpen && "bg-accent/10 text-accent"
+            )}
+            title="Search in conversation"
+            aria-label="Search conversation"
+            aria-pressed={inChatSearchOpen}
+          >
+            <SearchIcon className="h-5 w-5" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenAi}
+            className="rounded-full p-2 text-secondary transition-colors hover:bg-tertiary hover:text-accent"
+            title={t(locale, "aiAssistant")}
+            aria-label={t(locale, "aiAssistant")}
+          >
+            <Bot className="h-5 w-5" />
+          </button>
+          {conv && me && (
+            <ConversationMenu
+              detail={detail}
+              onLeave={onLeft}
+              onSelectMessages={() => {
+                if (selecting) setSelectedIds(new Set());
+                setSelecting((v) => !v);
+              }}
+              selecting={selecting}
+              onOpenScheduled={() => setScheduledListOpen(true)}
+            />
           )}
-          title={selecting ? t(locale, "cancelSelection") : t(locale, "selectMessages")}
-          aria-label={selecting ? t(locale, "cancelSelection") : t(locale, "selectMessages")}
-          aria-pressed={selecting}
-        >
-          <CheckSquare className="h-5 w-5" />
-        </button>
-        <button
-          type="button"
-          onClick={onOpenAi}
-          className="rounded-lg p-2 text-secondary hover:bg-tertiary hover:text-accent"
-          title={t(locale, "aiAssistant")}
-        >
-          <Bot className="h-5 w-5" />
-        </button>
-        {conv && me && <ConversationMenu detail={detail} onLeave={onLeft} />}
+        </div>
       </header>
+
+      {inChatSearchOpen && (
+        <div className="relative border-b border-app bg-app px-3 py-2 md:px-4">
+          <div className="relative">
+            <SearchIcon className="pointer-events-none absolute inset-y-0 start-3 my-auto h-4 w-4 text-secondary" aria-hidden="true" />
+            <input
+              type="search"
+              value={inChatQuery}
+              onChange={(e) => setInChatQuery(e.target.value)}
+              placeholder="Search in conversation"
+              aria-label="Search in conversation"
+              autoFocus
+              className="nova-input min-h-[2.5rem] ps-9 pe-9"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setInChatSearchOpen(false);
+                setInChatQuery("");
+                setInChatResults([]);
+              }}
+              className="absolute inset-y-0 end-2 my-auto rounded-full p-1.5 text-secondary hover:bg-tertiary hover:text-main"
+              aria-label="Close search"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          {inChatQuery.trim().length >= 2 && (
+            <div className="mt-2 max-h-56 overflow-y-auto rounded-xl border border-app bg-app shadow-lg">
+              {inChatSearching ? (
+                <p className="px-3 py-2 text-xs text-secondary">Searching…</p>
+              ) : inChatResults.length === 0 ? (
+                <p className="px-3 py-2 text-xs text-secondary">No messages match in this conversation.</p>
+              ) : (
+                inChatResults.map((hit) => (
+                  <button
+                    key={hit.id}
+                    type="button"
+                    onClick={() => jumpToMessage(hit.id)}
+                    className="flex w-full items-start gap-2 border-b border-app px-3 py-2 text-start last:border-b-0 hover:bg-secondary"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-medium text-main">
+                        {hit.sender?.displayName ?? "Nova"} · {new Date(hit.createdAt).toLocaleString()}
+                      </p>
+                      <p className="truncate text-xs text-secondary">{hit.snippet}</p>
+                    </div>
+                    <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-secondary rtl:rotate-180" aria-hidden="true" />
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {conv?.type === "CHANNEL" && (
         <div className="flex items-center gap-2 bg-secondary px-4 py-1.5 text-xs text-secondary">
@@ -813,7 +997,7 @@ export function ConversationView({
 
       {/* Reply / edit preview */}
       {(replyTo || editing) && (
-        <div className="mx-4 mb-1 flex items-center gap-2 rounded-xl border border-app bg-secondary px-3 py-2 text-sm">
+        <div className="mx-3 mb-1 flex items-center gap-2 rounded-xl border border-app bg-secondary px-3 py-2 text-sm md:mx-4">
           <div className="min-w-0 flex-1 border-s-2 border-accent ps-2">
             <p className="text-xs font-medium text-accent">{editing ? t(locale, "edit") : t(locale, "reply")}</p>
             <p className="truncate text-xs text-secondary">
@@ -830,49 +1014,166 @@ export function ConversationView({
               }
             }}
             aria-label="Cancel"
+            className="rounded-full p-1.5 text-secondary hover:bg-tertiary hover:text-main"
           >
-            <X className="h-4 w-4 text-secondary" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
       {/* Composer */}
       {canPost ? (
-        <div className="border-t border-app px-3 py-2.5 md:px-4">
-          <div className="flex items-end gap-2">
-            <label className="cursor-pointer rounded-full p-2 text-secondary hover:bg-tertiary" title={t(locale, "attachFile")}>
-              <Paperclip className="h-5 w-5" />
+        <div className="group/composer border-t border-app bg-app px-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2 md:px-4">
+          {/* Active schedule / silent chips */}
+          {!editing && (scheduledFor || silent) && (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              {scheduledFor && (
+                <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-[11px] font-medium text-accent">
+                  <CalendarClock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    Scheduled ·{" "}
+                    {Number.isNaN(new Date(scheduledFor).getTime())
+                      ? scheduledFor
+                      : formatScheduleSummary(new Date(scheduledFor), locale)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setScheduledFor("")}
+                    aria-label="Clear schedule"
+                    className="rounded-full p-0.5 hover:bg-accent/15"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              )}
+              {silent && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-app bg-secondary px-2.5 py-1 text-[11px] font-medium text-secondary">
+                  <BellOff className="h-3.5 w-3.5" aria-hidden="true" /> Silent
+                  <button
+                    type="button"
+                    onClick={() => setSilent(false)}
+                    aria-label="Turn off silent send"
+                    className="rounded-full p-0.5 hover:bg-tertiary"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Desktop compact contextual toolbar: revealed on hover or keyboard focus,
+              still reachable by keyboard/screen readers even when visually quiet. */}
+          {!editing && (
+            <div
+              className="mb-1.5 hidden flex-wrap items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/composer:opacity-100 group-focus-within/composer:opacity-100 lg:flex"
+              aria-label="Message options"
+              role="toolbar"
+            >
+              <button
+                type="button"
+                onClick={() => setScheduleOpen(true)}
+                disabled={!draftText.trim()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-secondary transition-colors hover:bg-tertiary hover:text-accent disabled:opacity-40"
+                aria-label="Schedule message"
+                title="Schedule message"
+              >
+                <CalendarClock className="h-4 w-4" aria-hidden="true" /> Schedule
+              </button>
               <input
-                type="file"
-                className="hidden"
-                aria-label={t(locale, "attachFile")}
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void attach(f);
-                  e.target.value = "";
-                }}
+                type="datetime-local"
+                value={scheduledFor}
+                onChange={(e) => setScheduledFor(e.target.value)}
+                title={t(locale, "scheduled")}
+                aria-label={t(locale, "scheduled")}
+                className="h-8 w-[9.25rem] rounded-lg border border-app bg-tertiary px-2 text-[11px] text-secondary outline-none focus:border-accent"
               />
-            </label>
+              <button
+                type="button"
+                onClick={() => setSilent((v) => !v)}
+                aria-pressed={silent}
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors",
+                  silent ? "bg-accent/10 text-accent" : "text-secondary hover:bg-tertiary hover:text-main"
+                )}
+                aria-label="Send silently"
+                title="Send silently"
+              >
+                <BellOff className="h-4 w-4" aria-hidden="true" /> Silent
+              </button>
+              <button
+                type="button"
+                onClick={() => setStructuredKind("POLL")}
+                className="rounded-full p-1.5 text-secondary transition-colors hover:bg-tertiary hover:text-accent"
+                title={t(locale, "createPoll")}
+                aria-label={t(locale, "createPoll")}
+                data-testid="open-poll-composer"
+              >
+                <BarChart3 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setStructuredKind("CHECKLIST")}
+                className="rounded-full p-1.5 text-secondary transition-colors hover:bg-tertiary hover:text-accent"
+                title={t(locale, "createChecklist")}
+                aria-label={t(locale, "createChecklist")}
+                data-testid="open-checklist-composer"
+              >
+                <ListChecks className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setFormatHelpOpen(true)}
+                className="rounded-full p-1.5 text-secondary transition-colors hover:bg-tertiary hover:text-accent"
+                title="Formatting help"
+                aria-label="Formatting help"
+              >
+                <Type className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setScheduledListOpen(true)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full px-2 text-xs font-medium text-secondary transition-colors hover:bg-tertiary hover:text-accent"
+                title="Manage pending messages"
+                aria-label="Manage pending messages"
+              >
+                <Clock className="h-4 w-4" aria-hidden="true" /> Scheduled
+              </button>
+              <button
+                type="button"
+                onClick={openAiForComposer}
+                className="rounded-full p-1.5 text-secondary transition-colors hover:bg-tertiary hover:text-accent"
+                title={t(locale, "aiActions")}
+                aria-label={t(locale, "aiActions")}
+              >
+                <Sparkles className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Primary controls only: attachment, input, emoji, send (+ contextual More on touch) */}
+          <div className="flex items-end gap-1.5 md:gap-2">
             <button
               type="button"
-              onClick={() => setStructuredKind("POLL")}
-              className="rounded-full p-2 text-secondary hover:bg-tertiary"
-              title={t(locale, "createPoll")}
-              aria-label={t(locale, "createPoll")}
-              data-testid="open-poll-composer"
+              onClick={() => fileInputRef.current?.click()}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-secondary transition-colors hover:bg-tertiary hover:text-main focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              title={t(locale, "attachFile")}
+              aria-label={t(locale, "attachFile")}
             >
-              <BarChart3 className="h-5 w-5" />
+              <Paperclip className="h-5 w-5" aria-hidden="true" />
             </button>
-            <button
-              type="button"
-              onClick={() => setStructuredKind("CHECKLIST")}
-              className="rounded-full p-2 text-secondary hover:bg-tertiary"
-              title={t(locale, "createChecklist")}
-              aria-label={t(locale, "createChecklist")}
-              data-testid="open-checklist-composer"
-            >
-              <ListChecks className="h-5 w-5" />
-            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="hidden"
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void attach(f);
+                e.target.value = "";
+              }}
+            />
             <textarea
               value={draftText}
               rows={1}
@@ -889,38 +1190,34 @@ export function ConversationView({
               }}
               placeholder={t(locale, "typeMessage")}
               aria-label={t(locale, "typeMessage")}
-              className="max-h-40 min-h-[42px] flex-1 resize-none rounded-2xl border border-app bg-tertiary px-4 py-2.5 text-sm text-main outline-none focus:ring-2 focus:ring-accent/30"
+              className="max-h-40 min-h-[2.75rem] flex-1 resize-none rounded-2xl border border-app bg-tertiary px-4 py-2.5 text-base text-main outline-none focus:ring-2 focus:ring-accent/30 md:text-sm"
             />
             <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={openAiForComposer}
-                className="rounded-full p-2 text-secondary hover:bg-tertiary hover:text-accent"
-                title={t(locale, "aiActions")}
-                aria-label={t(locale, "aiActions")}
-              >
-                <Sparkles className="h-5 w-5" />
-              </button>
               <EmojiBar
                 onPick={(emoji) => {
                   setDraftText((v) => v + emoji);
                   typingSender.sendTyping();
                 }}
               />
-              <input
-                type="datetime-local"
-                value={scheduledFor}
-                onChange={(e) => setScheduledFor(e.target.value)}
-                title={t(locale, "scheduled")}
-                aria-label={t(locale, "scheduled")}
-                className="hidden w-36 rounded-lg bg-tertiary px-2 py-1.5 text-xs text-secondary outline-none sm:block"
-              />
+              {!editing && (
+                <button
+                  type="button"
+                  onClick={() => setComposerMoreOpen(true)}
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-secondary transition-colors hover:bg-tertiary hover:text-main lg:hidden"
+                  aria-label="More message options"
+                  title="More message options"
+                  aria-haspopup="dialog"
+                >
+                  <MoreHorizontal className="h-5 w-5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void send()}
                 disabled={sending || !draftText.trim()}
-                className="rounded-full bg-accent p-2.5 text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-opacity hover:opacity-90 disabled:opacity-40"
                 aria-label={t(locale, "send")}
+                title={scheduledFor ? "Schedule send" : t(locale, "send")}
               >
                 {sending ? <Loader2 className="h-5 w-5 animate-spin" /> : scheduledFor ? <Clock className="h-5 w-5" /> : <Send className="h-5 w-5 rtl:-scale-x-100" />}
               </button>
@@ -928,10 +1225,172 @@ export function ConversationView({
           </div>
         </div>
       ) : (
-        <div className="border-t border-app px-4 py-3 text-center text-sm text-secondary">
+        <div className="border-t border-app px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-center text-sm text-secondary">
           Broadcast-only channel
         </div>
       )}
+
+      {/* Scheduling modal */}
+      <ScheduleMessageModal
+        open={scheduleOpen}
+        onClose={() => setScheduleOpen(false)}
+        onConfirm={(iso) => {
+          void send({ scheduledIso: iso, fromModal: true });
+        }}
+        content={draftText}
+        conversationTitle={conv?.title ?? otherMember?.user.displayName ?? "Conversation"}
+        senderName={user?.displayName ?? "You"}
+        senderId={user?.id}
+        initialDate={scheduledFor && !Number.isNaN(new Date(scheduledFor).getTime()) ? new Date(scheduledFor) : null}
+      />
+
+      {/* Scheduled message management */}
+      <ScheduledMessagesSheet open={scheduledListOpen} onClose={() => setScheduledListOpen(false)} />
+
+      {/* Composer contextual actions (bottom sheet on touch / small screens) */}
+      <BottomSheet open={composerMoreOpen} onClose={() => setComposerMoreOpen(false)} title="Message options">
+        <div className="space-y-1">
+          <button
+            type="button"
+            disabled={!draftText.trim()}
+            onClick={() => {
+              setComposerMoreOpen(false);
+              setScheduleOpen(true);
+            }}
+            className="nova-list-row w-full justify-start border border-app bg-secondary/50 text-start disabled:opacity-40"
+          >
+            <CalendarClock className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-main">Schedule message</span>
+              <span className="block truncate text-xs text-secondary">
+                {draftText.trim() ? "Pick a date and time to send it later" : "Type a message first"}
+              </span>
+            </span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-secondary rtl:rotate-180" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-pressed={silent}
+            onClick={() => {
+              setSilent((v) => !v);
+              setComposerMoreOpen(false);
+            }}
+            className="nova-list-row w-full justify-start border border-app bg-secondary/50 text-start"
+          >
+            <BellOff className="h-5 w-5 shrink-0 text-secondary" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-main">Send silently</span>
+              <span className="block text-xs text-secondary">Deliver without notifications</span>
+            </span>
+            {silent && <Check className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setComposerMoreOpen(false);
+              setStructuredKind("POLL");
+            }}
+            className="nova-list-row w-full justify-start border border-app bg-secondary/50 text-start"
+            aria-label={t(locale, "createPoll")}
+          >
+            <BarChart3 className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
+            <span className="text-sm font-medium text-main">{t(locale, "createPoll")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setComposerMoreOpen(false);
+              setStructuredKind("CHECKLIST");
+            }}
+            className="nova-list-row w-full justify-start border border-app bg-secondary/50 text-start"
+            aria-label={t(locale, "createChecklist")}
+          >
+            <ListChecks className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
+            <span className="text-sm font-medium text-main">{t(locale, "createChecklist")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setComposerMoreOpen(false);
+              setFormatHelpOpen(true);
+            }}
+            className="nova-list-row w-full justify-start border border-app bg-secondary/50 text-start"
+          >
+            <Type className="h-5 w-5 shrink-0 text-secondary" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-main">Formatting</span>
+              <span className="block text-xs text-secondary">Bold, italic, code, links and more</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setComposerMoreOpen(false);
+              setScheduledListOpen(true);
+            }}
+            className="nova-list-row w-full justify-start border border-app bg-secondary/50 text-start"
+          >
+            <Clock className="h-5 w-5 shrink-0 text-secondary" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-main">Scheduled messages</span>
+              <span className="block text-xs text-secondary">View, edit or send pending messages now</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setComposerMoreOpen(false);
+              openAiForComposer();
+            }}
+            className="nova-list-row w-full justify-start border border-app bg-secondary/50 text-start"
+          >
+            <Sparkles className="h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-main">{t(locale, "aiActions")}</span>
+              <span className="block text-xs text-secondary">Rewrite, translate or summarize your draft</span>
+            </span>
+          </button>
+        </div>
+      </BottomSheet>
+
+      {/* Formatting help */}
+      <Modal
+        open={formatHelpOpen}
+        onClose={() => setFormatHelpOpen(false)}
+        label="Formatting help"
+        panelClassName="max-w-md p-5"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-main">Formatting</h2>
+            <p className="mt-0.5 text-xs text-secondary">
+              Type these markers in your message. Nova renders them safely and never runs raw HTML.
+            </p>
+          </div>
+          <IconButton label="Close" tooltip="Close" size="sm" variant="ghost" onClick={() => setFormatHelpOpen(false)}>
+            <X className="h-4 w-4" />
+          </IconButton>
+        </div>
+        <dl className="mt-4 space-y-2 text-sm">
+          {[
+            ["Bold", "**text**"],
+            ["Italic", "*text*"],
+            ["Underline", "__text__"],
+            ["Strikethrough", "~~text~~"],
+            ["Spoiler", "||text||"],
+            ["Inline code", "`code`"],
+            ["Code block", "```lang … ```"],
+            ["Link", "[label](https://example.com)"],
+          ].map(([name, syntax]) => (
+            <div key={name} className="flex items-center justify-between gap-3 rounded-lg border border-app bg-secondary/50 px-3 py-1.5">
+              <dt className="text-xs font-medium text-main">{name}</dt>
+              <dd>
+                <code className="rounded bg-tertiary px-1.5 py-0.5 text-[11px] text-secondary">{syntax}</code>
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </Modal>
 
       {/* Structured message composer (poll / quiz / checklist) */}
       <Modal
@@ -1177,15 +1636,29 @@ function EmojiBar({ onPick }: { onPick: (emoji: string) => void }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="relative">
-      <button type="button" onClick={() => setOpen((v) => !v)} className="rounded-full p-2 text-secondary hover:bg-tertiary" aria-label="Emoji">
-        <Smile className="h-5 w-5" />
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex h-10 w-10 items-center justify-center rounded-full text-secondary transition-colors hover:bg-tertiary hover:text-main"
+        aria-label="Emoji"
+        title="Emoji"
+        aria-haspopup="menu"
+        aria-expanded={open}
+      >
+        <Smile className="h-5 w-5" aria-hidden="true" />
       </button>
       {open && (
-        <div className="absolute bottom-12 end-0 z-10 grid grid-cols-4 gap-1 rounded-xl border border-app bg-app p-2 shadow-lg">
+        <div
+          role="menu"
+          aria-label="Emoji picker"
+          className="nova-menu-panel absolute bottom-12 end-0 z-20 grid grid-cols-4 gap-1 p-2"
+        >
           {EMOJIS.map((e) => (
             <button
               key={e}
               type="button"
+              role="menuitem"
+              aria-label={`Insert ${e}`}
               className="rounded-lg p-1.5 text-xl hover:bg-tertiary"
               onClick={() => {
                 onPick(e);

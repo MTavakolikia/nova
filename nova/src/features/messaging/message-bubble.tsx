@@ -3,7 +3,7 @@
 import { useState } from "react";
 import {
   Check, CheckCheck, Clock, AlertCircle, Copy, Pencil, Pin, PinOff, Reply, Trash2,
-  Forward, SmilePlus, Flag, RotateCcw, Sparkles, X,
+  Forward, SmilePlus, Flag, RotateCcw, Sparkles, X, MoreHorizontal, BellOff,
 } from "lucide-react";
 import { useSessionStore } from "@/stores/session-store";
 import { t, formatDateTime } from "@/lib/i18n";
@@ -11,6 +11,8 @@ import { initialsOf, avatarGradient, cn, formatBytes, formatDuration, truncate }
 import { fileUrl } from "@/lib/api";
 import type { ChatAttachment, ChatMessage } from "@/hooks/use-app-data";
 import { RichText } from "@/components/ui/rich-text";
+import { BottomSheet } from "@/components/ui/modal";
+import { useLongPress } from "@/components/ui/primitives";
 import { PollCard, ChecklistCard } from "./structured-message";
 
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉"];
@@ -57,8 +59,13 @@ export function MessageBubble({
   const locale = useSessionStore((s) => s.locale);
   const meId = useSessionStore((s) => s.user?.id);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const mine = meId === m.sender?.id;
   const isPending = m.id.startsWith("tmp-");
+  const actionsEnabled = !selectable && !isPending && deliveryStatus !== "failed" && m.state !== "failed";
+  const longPress = useLongPress(() => {
+    if (actionsEnabled) setSheetOpen(true);
+  }, 450);
 
   if (m.deletedAt || m.type === "SYSTEM") {
     return (
@@ -94,6 +101,7 @@ export function MessageBubble({
       )}
       data-message-id={m.id}
       onMouseLeave={() => setPickerOpen(false)}
+      {...(actionsEnabled ? longPress : {})}
     >
       {selectable && (
         <label className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center self-center rounded-lg border border-app bg-app">
@@ -118,7 +126,7 @@ export function MessageBubble({
             pointer (e.g. after an optimistic send persists) reveals its toolbar
             without requiring a fresh mouseenter event. */}
         {!selectable && !isPending && !failed && (
-          <div className={cn("message-action-bar invisible absolute bottom-full z-10 mb-1 flex gap-0.5 rounded-lg px-1 py-0.5 opacity-0 transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100", mine ? "end-2" : "start-2")}>
+          <div className={cn("message-action-bar invisible absolute bottom-full z-10 mb-1 hidden gap-0.5 rounded-lg border border-app bg-app px-1 py-0.5 opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 md:flex", mine ? "end-2" : "start-2")}>
             <BubbleAction icon={Reply} label={t(locale, "reply")} onClick={onReply} />
             <BubbleAction icon={SmilePlus} label={t(locale, "react")} onClick={() => setPickerOpen((v) => !v)} />
             <BubbleAction icon={Sparkles} label={t(locale, "aiActions")} onClick={onAiAction} />
@@ -188,8 +196,28 @@ export function MessageBubble({
                 <Clock className="inline h-3 w-3" />
               </span>
             )}
+            {m.silent && (
+              <span title="Sent silently" aria-label="Sent silently">
+                <BellOff className="inline h-3 w-3" />
+              </span>
+            )}
             <span>{formatDateTime(m.createdAt, locale)}</span>
             {mine && stateIcon}
+            {actionsEnabled && (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setSheetOpen(true);
+                }}
+                aria-label="Message actions"
+                title="Message actions"
+                aria-haspopup="dialog"
+                className="ms-0.5 rounded-full p-1 text-secondary transition-colors hover:bg-tertiary hover:text-main md:hidden"
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           {failed && onRetry && (
@@ -237,7 +265,81 @@ export function MessageBubble({
           )}
         </div>
       </div>
+
+      {/* Mobile / touch action sheet: long-press, right-click, or the explicit "Message actions" button */}
+      {sheetOpen && (
+        <BottomSheet open={sheetOpen} onClose={() => setSheetOpen(false)} title="Message actions">
+          <div className="mb-3">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-secondary">React</p>
+            <div className="grid grid-cols-8 gap-1">
+              {QUICK_REACTIONS.map((e) => (
+                <button
+                  key={e}
+                  type="button"
+                  aria-label={`${t(locale, "react")} ${e}`}
+                  className="flex h-10 items-center justify-center rounded-xl text-xl transition-colors hover:bg-tertiary"
+                  onClick={() => {
+                    setSheetOpen(false);
+                    onReact(e);
+                  }}
+                >
+                  {e}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="space-y-1">
+            <SheetAction icon={Reply} label={t(locale, "reply")} onClick={() => { setSheetOpen(false); onReply(); }} />
+            <SheetAction icon={Sparkles} label={t(locale, "aiActions")} onClick={() => { setSheetOpen(false); onAiAction(); }} />
+            {mine && <SheetAction icon={Pencil} label={t(locale, "edit")} onClick={() => { setSheetOpen(false); onEdit(); }} />}
+            <SheetAction icon={Forward} label={t(locale, "forward")} onClick={() => { setSheetOpen(false); onForward(); }} />
+            <SheetAction
+              icon={Copy}
+              label={t(locale, "copy")}
+              onClick={() => {
+                setSheetOpen(false);
+                navigator.clipboard?.writeText(m.content).catch(() => {});
+              }}
+            />
+            {!isChannel && (
+              <SheetAction
+                icon={m.pinned ? PinOff : Pin}
+                label={m.pinned ? t(locale, "unpin") : t(locale, "pin")}
+                onClick={() => { setSheetOpen(false); onPin(); }}
+              />
+            )}
+            {!mine && <SheetAction icon={Flag} label={t(locale, "report")} onClick={() => { setSheetOpen(false); onReport(); }} />}
+            {mine && <SheetAction icon={Trash2} label={t(locale, "delete")} danger onClick={() => { setSheetOpen(false); onDelete(); }} />}
+          </div>
+        </BottomSheet>
+      )}
     </div>
+  );
+}
+
+function SheetAction({
+  icon: Icon,
+  label,
+  onClick,
+  danger,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  onClick: () => void;
+  danger?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "nova-list-row w-full justify-start border border-transparent bg-secondary/40 text-start",
+        danger ? "text-danger" : "text-main"
+      )}
+    >
+      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="text-sm font-medium">{label}</span>
+    </button>
   );
 }
 

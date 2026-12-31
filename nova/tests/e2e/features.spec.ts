@@ -112,7 +112,11 @@ test.describe("landing, folders, bulk actions, media lightbox and contextual AI"
     await expect(main.getByText("bulk message one")).toBeVisible();
     await expect(main.getByText("bulk message two")).toBeVisible();
 
-    await page.getByRole("button", { name: "Select messages", exact: true }).click();
+    const chooseConversationAction = async (label: string) => {
+      await page.getByRole("button", { name: "Conversation menu", exact: true }).click();
+      await page.getByRole("menuitem", { name: label, exact: true }).click();
+    };
+    await chooseConversationAction("Select messages");
     const boxes = page.getByRole("checkbox");
     await expect(boxes).toHaveCount(2);
     await boxes.nth(0).check();
@@ -127,11 +131,11 @@ test.describe("landing, folders, bulk actions, media lightbox and contextual AI"
       })
       .toBe(2);
     await expect(region).toHaveCount(0);
-    await page.getByRole("button", { name: "Select messages", exact: true }).click();
+    await chooseConversationAction("Select messages");
     const remaining = page.getByRole("checkbox");
     // Deleted tombstones are not selectable; only the real messages remain in view as deleted placeholders.
     await expect(remaining).toHaveCount(0);
-    await page.getByRole("button", { name: "Cancel selection", exact: true }).click();
+    await chooseConversationAction("Cancel selection");
   });
 
   test("image lightbox opens with zoom and download controls", async ({ page }) => {

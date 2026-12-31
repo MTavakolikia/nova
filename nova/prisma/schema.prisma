@@ -206,6 +206,8 @@ model Message {
   viewCount     Int       @default(0)
   scheduledFor  DateTime?
   publishedAt   DateTime?
+  /// Silent messages are delivered without push/in-app notification noise.
+  silent        Boolean   @default(false)
   createdAt     DateTime  @default(now())
   editedAt      DateTime?
   deletedAt     DateTime?
@@ -417,7 +419,11 @@ model Contact {
   ownerId   String
   contactId String
   alias     String?
+  /// Locally managed first/last name for this contact (never visible to others).
+  firstName String?
+  lastName  String?
   createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
 
   owner   User @relation("ContactOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   contact User @relation("ContactTarget", fields: [contactId], references: [id], onDelete: Cascade)
@@ -469,15 +475,33 @@ model Notification {
 }
 
 model PushSubscription {
-  id        String   @id @default(cuid())
-  userId    String
-  endpoint  String   @unique
-  keysJson  Json     @default("{}")
-  createdAt DateTime @default(now())
+  id             String    @id @default(cuid())
+  userId         String
+  /// Unique browser push endpoint; one row per browser/device subscription.
+  endpoint       String    @unique
+  /// Legacy JSON keys bag (kept for backwards compatibility; secrets live in dedicated fields).
+  keysJson       Json      @default("{}")
+  /// Web Push subscription secrets. Never returned by any API response.
+  p256dh         String    @default("")
+  authSecret     String    @default("")
+  /// Client-generated device id used to group subscriptions belonging to one browser/device.
+  deviceId       String    @default("")
+  platform       String    @default("unknown")
+  browser        String    @default("unknown")
+  userAgent      String    @default("")
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+  lastDeliveryAt DateTime?
+  lastFailureAt  DateTime?
+  failureCount   Int       @default(0)
+  expiresAt      DateTime?
+  disabledAt     DateTime?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([userId, deviceId])
+  @@index([expiresAt])
 }
 
 // ---------------------------------------------------------------------------

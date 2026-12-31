@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Loader2, RefreshCw, X } from "lucide-react";
+import { Modal as PrimitiveModal } from "@/components/ui/modal";
 import { cn } from "@/lib/utils";
 
 export const inputClass =
@@ -162,31 +163,21 @@ export function Modal({
   footer?: ReactNode;
 }) {
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="nova-scroll max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-app bg-app p-5 shadow-xl">
-        <div className="mb-4 flex items-start justify-between gap-3">
-          <h2 className="text-base font-semibold text-main">{title}</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="rounded-lg p-1 text-secondary hover:bg-tertiary hover:text-main"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        {children}
-        {footer && <div className="mt-5 flex flex-wrap justify-end gap-2">{footer}</div>}
+    <PrimitiveModal open onClose={onClose} label={title} panelClassName="max-w-lg p-5">
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <h2 className="text-base font-semibold text-main">{title}</h2>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className="rounded-lg p-1 text-secondary hover:bg-tertiary hover:text-main"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
       </div>
-    </div>
+      {children}
+      {footer && <div className="mt-5 flex flex-wrap justify-end gap-2">{footer}</div>}
+    </PrimitiveModal>
   );
 }
 

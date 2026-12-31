@@ -8,6 +8,7 @@ import { parseSettings } from "./conversations";
 import { visibleAvatarMap } from "@/server/security/privacy";
 import { jsonInput, parseJsonObject } from "@/server/json";
 import { parseRichText, sanitizeMessageEntities, type MessageEntity } from "@/shared/text/rich-text";
+import { sendPushToUser } from "./push";
 
 // ---------------------------------------------------------------------------
 // Validation
@@ -50,6 +51,8 @@ export const sendMessageSchema = z.object({
   checklist: checklistInputSchema.optional(),
   attachmentIds: z.array(z.string().cuid()).max(10).default([]),
   scheduledFor: z.coerce.date().optional(),
+  /** Silent messages are delivered without notification sound/push. */
+  silent: z.boolean().optional(),
 });
 
 export const voteSchema = z.object({ optionId: z.string().cuid() });
@@ -136,6 +139,7 @@ export interface SerializedMessage {
   pinned?: boolean;
   viewCount?: number;
   scheduledFor?: string | null;
+  silent?: boolean;
 }
 
 type DbMessage = {
@@ -145,6 +149,7 @@ type DbMessage = {
   createdAt: Date; editedAt: Date | null; deletedAt: Date | null; viewCount: number;
   pinnedAt?: Date | null;
   scheduledFor: Date | null;
+  silent?: boolean;
   sender: { id: string; displayName: string; username: string; avatarFileId: string | null } | null;
   attachments: Array<{ id: string; fileId: string; kind: string; name: string; size: number; mimeType: string; width: number | null; height: number | null; duration: number | null }>;
   reactions: Array<{ emoji: string; userId: string }>;
@@ -250,6 +255,7 @@ export function serializeMessage(
     pinned: Boolean(m.pinnedAt),
     viewCount: m.viewCount,
     scheduledFor: m.scheduledFor?.toISOString() ?? null,
+    silent: Boolean(m.silent),
   };
 }
 
@@ -416,6 +422,7 @@ export async function sendMessage(
         replyToId: input.replyToId,
         scheduledFor: input.scheduledFor ?? null,
         publishedAt: scheduled ? null : new Date(),
+        silent: input.silent ?? false,
         ...(poll
           ? {
               poll: {
@@ -552,12 +559,13 @@ async function createNotifications(conversationId: string, messageId: string): P
     where: { id: messageId },
     select: {
       content: true,
+      silent: true,
       senderId: true,
       sender: { select: { displayName: true } },
       conversation: { select: { id: true, title: true, type: true } },
     },
   });
-  if (!msg) return;
+  if (!msg || msg.silent) return;
   const conversation = msg.conversation;
   const members = await prisma.conversationMember.findMany({
     where: { conversationId, leftAt: null, muted: false, userId: { not: msg.senderId ?? undefined } },
@@ -567,23 +575,24 @@ async function createNotifications(conversationId: string, messageId: string): P
       user: { select: { notifJson: true } },
     },
   });
+  const senderName = msg.sender?.displayName ?? "New message";
   const title =
     conversation.type === "PRIVATE"
-      ? msg.sender?.displayName ?? "New message"
-      : `${conversation.title ?? "Group"} · ${msg.sender?.displayName ?? "New message"}`;
+      ? senderName
+      : `${conversation.title ?? "Group"} \u2014 ${senderName}`;
   const rows: Array<{
     userId: string; type: string; title: string; body: string;
     dataJson: { conversationId: string; messageId: string };
   }> = [];
+  const previewText = msg.content.replace(/\s+/g, " ").trim().slice(0, 120);
   for (const mem of members) {
-    const memberPrefs = parseJsonObject(mem.notifJson);
+    if (mem.notifJson && parseJsonObject(mem.notifJson).messages === false) continue;
     const userPrefs = parseJsonObject(mem.user?.notifJson);
-    if (memberPrefs.messages === false || memberPrefs.inAppMessages === false) continue;
     if (userPrefs.inAppMessages === false) continue;
     // Private-conversation previews are always generic; elsewhere users can
     // opt out of content previews in notifications.
     const allowPreview = conversation.type !== "PRIVATE" && userPrefs.previewMessages !== false;
-    const body = allowPreview && msg.content ? msg.content.slice(0, 80) : "You have a new message";
+    const body = allowPreview && previewText ? previewText.slice(0, 80) : "You have a new message";
     rows.push({
       userId: mem.userId,
       type: "MESSAGE",
@@ -601,6 +610,24 @@ async function createNotifications(conversationId: string, messageId: string): P
       }
     }
   }
+  // Web Push is delivered independently of in-app notification preference so
+  // users can receive push while keeping the in-app feed quiet; the push
+  // service enforces its own category/privacy/DND/sound preferences.
+  const category = conversation.type === "GROUP" ? "group" : conversation.type === "CHANNEL" ? "channel" : "message";
+  const pushJobs = members.map((mem) =>
+    sendPushToUser(mem.userId, {
+      title,
+      body: previewText || "You have a new message",
+      category,
+      conversationId: conversation.id,
+      messageId,
+      privateConversation: conversation.type === "PRIVATE",
+      allowPreview: true,
+    }).catch((err) => {
+      console.error(JSON.stringify({ level: "warn", msg: "push_delivery_failed", err: String((err as Error)?.message ?? err) }));
+    })
+  );
+  await Promise.allSettled(pushJobs);
 }
 
 export async function editMessage(messageId: string, userId: string, content: string): Promise<SerializedMessage> {
@@ -1026,4 +1053,159 @@ export async function searchMessages(userId: string, q: string, opts: { conversa
     createdAt: r.createdAt.toISOString(),
     sender: r.sender ? { id: r.sender.id, displayName: r.sender.displayName, username: r.sender.username } : null,
   }));
+}
+
+// ---------------------------------------------------------------------------
+// Scheduled message management (author-scoped, server authoritative)
+// ---------------------------------------------------------------------------
+
+const scheduledInclude = {
+  ...messageInclude,
+  conversation: {
+    select: {
+      id: true,
+      type: true,
+      title: true,
+      members: {
+        where: { leftAt: null },
+        select: { userId: true, user: { select: { id: true, displayName: true, username: true, avatarFileId: true } } },
+      },
+    },
+  },
+} as const;
+
+export interface SerializedScheduledMessage extends SerializedMessage {
+  conversation: {
+    id: string;
+    type: string;
+    title: string | null;
+    peer: { id: string; displayName: string; username: string; avatarFileId: string | null } | null;
+  };
+}
+
+function serializeScheduled(
+  row: Awaited<ReturnType<typeof prisma.message.findFirst>> & {
+    conversation: {
+      id: string; type: string; title: string | null;
+      members: Array<{ userId: string; user: { id: string; displayName: string; username: string; avatarFileId: string | null } }>;
+    };
+  },
+  viewerId: string
+): SerializedScheduledMessage {
+  const peerRow = row.conversation.type === "PRIVATE"
+    ? row.conversation.members.find((m) => m.userId !== viewerId)?.user ?? null
+    : null;
+  const base = serializeMessage(row as unknown as DbMessage, { state: "sent", viewerId });
+  return {
+    ...base,
+    conversation: {
+      id: row.conversation.id,
+      type: row.conversation.type,
+      title: row.conversation.type === "PRIVATE" ? peerRow?.displayName ?? null : row.conversation.title,
+      peer: peerRow,
+    },
+  };
+}
+
+export async function listScheduledMessages(userId: string): Promise<SerializedScheduledMessage[]> {
+  const rows = await prisma.message.findMany({
+    where: { senderId: userId, scheduledFor: { not: null }, publishedAt: null, deletedAt: null },
+    orderBy: { scheduledFor: "asc" },
+    take: 100,
+    include: scheduledInclude,
+  });
+  return rows.map((row) => serializeScheduled(row as never, userId));
+}
+
+export const updateScheduledSchema = z
+  .object({
+    scheduledFor: z.coerce.date().optional(),
+    content: z.string().max(20000).optional(),
+    silent: z.boolean().optional(),
+  })
+  .refine((v) => v.scheduledFor !== undefined || v.content !== undefined || v.silent !== undefined, {
+    message: "No changes provided",
+  });
+
+export async function updateScheduledMessage(
+  messageId: string,
+  userId: string,
+  input: z.infer<typeof updateScheduledSchema>
+): Promise<SerializedScheduledMessage> {
+  const existing = await prisma.message.findFirst({
+    where: {
+      id: messageId,
+      senderId: userId,
+      scheduledFor: { not: null },
+      publishedAt: null,
+      deletedAt: null,
+    },
+    select: { id: true, type: true },
+  });
+  if (!existing) throw new ApiError(404, "not_found", "Scheduled message not found");
+  const data: Prisma.MessageUpdateInput = {};
+  if (input.scheduledFor !== undefined) {
+    if (input.scheduledFor.getTime() <= Date.now() + 5_000) {
+      throw new ApiError(400, "scheduled_in_past", "Schedule time must be at least a few seconds in the future");
+    }
+    data.scheduledFor = input.scheduledFor;
+  }
+  if (input.content !== undefined) {
+    if (!["TEXT", "POLL", "QUIZ", "CHECKLIST"].includes(existing.type) && !input.content.trim()) {
+      throw new ApiError(400, "bad_request", "Content is required");
+    }
+    const rich = parseRichText(input.content);
+    data.content = rich.text;
+    data.entitiesJson = jsonInput(rich.entities);
+  }
+  if (input.silent !== undefined) data.silent = input.silent;
+  await prisma.message.update({ where: { id: messageId }, data });
+  const full = await prisma.message.findUniqueOrThrow({ where: { id: messageId }, include: scheduledInclude });
+  return serializeScheduled(full as never, userId);
+}
+
+export async function cancelScheduledMessage(messageId: string, userId: string): Promise<void> {
+  const result = await prisma.message.updateMany({
+    where: {
+      id: messageId,
+      senderId: userId,
+      scheduledFor: { not: null },
+      publishedAt: null,
+      deletedAt: null,
+    },
+    data: { deletedAt: new Date() },
+  });
+  if (result.count === 0) throw new ApiError(404, "not_found", "Scheduled message not found");
+}
+
+export async function publishScheduledMessageNow(messageId: string, userId: string): Promise<SerializedMessage> {
+  const now = new Date();
+  const claimed = await prisma.message.updateMany({
+    where: {
+      id: messageId,
+      senderId: userId,
+      scheduledFor: { not: null },
+      publishedAt: null,
+      deletedAt: null,
+    },
+    data: { publishedAt: now, scheduledFor: null },
+  });
+  if (claimed.count === 0) throw new ApiError(404, "not_found", "Scheduled message not found");
+  const full = await prisma.message.findUniqueOrThrow({ where: { id: messageId }, include: messageInclude });
+  await prisma.conversation.update({ where: { id: full.conversationId }, data: { lastMessageAt: now } });
+  await prisma.conversationMember.updateMany({
+    where: { conversationId: full.conversationId, userId },
+    data: { lastReadSeq: full.seq },
+  });
+  const serialized = serializeMessage(full as unknown as DbMessage, { state: "sent", viewerId: userId });
+  const hub = getHub();
+  if (hub) {
+    await hub.publishToMembers(full.conversationId, {
+      type: "message:new",
+      message: serialized,
+      conversationId: full.conversationId,
+    });
+  }
+  await createNotifications(full.conversationId, full.id);
+  return serialized;
 }

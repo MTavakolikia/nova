@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { MoreVertical, Link2, Volume2, VolumeX, Archive, LogOut, UserMinus, Crown, Shield, Loader2, Flag, ShieldOff } from "lucide-react";
+import { MoreVertical, Link2, Volume2, VolumeX, Archive, LogOut, UserMinus, Crown, Shield, Loader2, Flag, ShieldOff, CheckSquare, CalendarClock } from "lucide-react";
 import { api } from "@/lib/api";
 import { useSessionStore } from "@/stores/session-store";
 import { t } from "@/lib/i18n";
@@ -10,7 +10,19 @@ import type { ConversationDetail } from "@/hooks/use-app-data";
 import { cn } from "@/lib/utils";
 
 /** Conversation context menu: invites, members, mute, archive, leave. */
-export function ConversationMenu({ detail, onLeave }: { detail: ConversationDetail; onLeave: () => void }) {
+export function ConversationMenu({
+  detail,
+  onLeave,
+  onSelectMessages,
+  selecting = false,
+  onOpenScheduled,
+}: {
+  detail: ConversationDetail;
+  onLeave: () => void;
+  onSelectMessages?: () => void;
+  selecting?: boolean;
+  onOpenScheduled?: () => void;
+}) {
   const locale = useSessionStore((s) => s.locale);
   const meId = useSessionStore((s) => s.user?.id);
   const [open, setOpen] = useState(false);
@@ -102,11 +114,52 @@ export function ConversationMenu({ detail, onLeave }: { detail: ConversationDeta
 
   return (
     <div className="relative">
-      <button type="button" onClick={() => setOpen((v) => !v)} className="rounded-lg p-2 text-secondary hover:bg-tertiary" aria-label="Conversation menu">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="rounded-full p-2 text-secondary transition-colors hover:bg-tertiary hover:text-main"
+        aria-label="Conversation menu"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="Conversation menu"
+      >
         <MoreVertical className="h-5 w-5" />
       </button>
       {open && (
-        <div className="absolute end-0 top-11 z-20 w-72 rounded-xl bg-app p-2 shadow-xl border border-app">
+        <div
+          role="menu"
+          aria-label="Conversation menu"
+          className="absolute end-0 top-11 z-20 w-72 rounded-xl bg-app p-2 shadow-xl border border-app"
+        >
+          {onSelectMessages && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onSelectMessages();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm hover:bg-tertiary"
+            >
+              <CheckSquare className="h-4 w-4" aria-hidden="true" />
+              {selecting ? t(locale, "cancelSelection") : t(locale, "selectMessages")}
+            </button>
+          )}
+          {onOpenScheduled && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onOpenScheduled();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm hover:bg-tertiary"
+            >
+              <CalendarClock className="h-4 w-4" aria-hidden="true" />
+              Scheduled messages
+            </button>
+          )}
+          {(onSelectMessages || onOpenScheduled) && <div className="my-1 h-px bg-[var(--border)]" />}
           {isGroup && (
             <>
               <p className="px-2 py-1 text-xs font-semibold text-secondary">{t(locale, "members")}</p>
